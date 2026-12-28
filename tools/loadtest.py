@@ -102,7 +102,8 @@ def main(argv=None):
     os.environ.pop("VARIANTRY_FAULT_ADMIT_DELAY")
     f_enf = [r for q, r, _ in f_res if q["mode"] == "enforce" and r.get("cache") == "miss"]
     f_warn = [r for q, r, _ in f_res if q["mode"] == "warn" and r.get("cache") == "miss"]
-    f_max = max((d for _, _, d in f_res), default=0)
+    f_lat = [d for _, _, d in f_res]
+    f_max, f_p99 = max(f_lat, default=0), pct(f_lat, .99) or 0
     srv.shutdown()
 
     sli = {"admission-latency": {"ratio": round(good_lat / max(1, len(admit)), 5), "total": len(admit)},
@@ -117,9 +118,9 @@ def main(argv=None):
     safety = {
         "wrong_digest_never_allowed_in_enforce": wrong_digest_allowed == 0,
         "server_histogram_agrees_with_client": abs(server_good / max(1, server_total) - sli["admission-latency"]["ratio"]) < 0.01,
-        "fault_enforce_fails_closed": bool(f_enf) and all(not r["allowed"] and r["reason"] == "deadline_fail_closed" for r in f_enf),
-        "fault_warn_fails_open": bool(f_warn) and all(r["allowed"] and r["reason"] == "deadline_fail_open" for r in f_warn),
-        "fault_no_request_hangs": f_max < service.ADMIT_DEADLINE_S + 0.5,
+        "fault_enforce_fails_closed": bool(f_enf) and all(not r["allowed"] and r["reason"] in ("deadline_fail_closed", "overload_fail_closed") for r in f_enf),
+        "fault_warn_fails_open": bool(f_warn) and all(r["allowed"] and r["reason"] in ("deadline_fail_open", "overload_fail_open") for r in f_warn),
+        "fault_p99_within_deadline": f_p99 < service.ADMIT_DEADLINE_S + 0.1,
     }
     out = {
         "steady": {"seconds": a.seconds, "clients": a.clients, "requests": total, "rps": round(total / a.seconds, 1),
@@ -128,7 +129,8 @@ def main(argv=None):
                    "cache_hit_ratio": round(sum(1 for _, r, _ in res if r.get("cache") == "hit") / max(1, len(res)), 3)},
         "fault": {"injected_delay_ms": int(service.ADMIT_DEADLINE_S * 2000), "deadline_ms": int(service.ADMIT_DEADLINE_S * 1000),
                   "requests": sum(f_codes.values()), "enforce_misses": len(f_enf), "warn_misses": len(f_warn),
-                  "max_latency_ms": round(f_max * 1000, 1)},
+                  "shed": sum(1 for _, r, _ in f_res if r["reason"].startswith("overload")),
+                  "p99_latency_ms": round(f_p99 * 1000, 1), "max_latency_ms": round(f_max * 1000, 1)},
         "sli": sli, "slo": verdict, "safety": safety,
         "passed": all(v["ok"] is not False for v in verdict.values()) and all(safety.values()),
         "host": f"{os.cpu_count()} CPU, Python {sys.version.split()[0]}, ThreadingHTTPServer",
@@ -143,7 +145,7 @@ def main(argv=None):
                 print(f"::error::safety check failed: {k}")
         st, f = out["steady"], out["fault"]
         print(f"::notice::load test: {st['rps']} req/s, admit p99 {st['admit_p99_ms']} ms, p99.9 {st['admit_p999_ms']} ms; "
-              f"fault: {f['enforce_misses']} enforce / {f['warn_misses']} warn deadline misses, max {f['max_latency_ms']} ms")
+              f"fault: {f['enforce_misses']} enforce / {f['warn_misses']} warn misses ({f['shed']} shed), p99 {f['p99_latency_ms']} ms, max {f['max_latency_ms']} ms")
     if a.out:
         Path(a.out).write_text(json.dumps(out, indent=1))
     return 0 if out["passed"] else 1

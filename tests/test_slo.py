@@ -85,3 +85,11 @@ def test_http_endpoint_records_latency_and_decisions(store):
         assert 'route="admit"' in text
     finally:
         srv.shutdown()
+
+
+def test_overload_sheds_by_failure_policy_instead_of_queueing(store, monkeypatch):
+    store._admit_cache.clear()
+    monkeypatch.setattr(service, "ADMIT_MAX_INFLIGHT", 0)
+    d = _digest(store, "search-api")
+    assert store.admit_decision("search-api", d, "enforce")["reason"] == "overload_fail_closed"
+    assert store.admit_decision("search-api", d, "warn")["reason"] == "overload_fail_open"

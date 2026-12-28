@@ -41,6 +41,7 @@ from .slo import Metrics
 
 ADMIT_DEADLINE_S = float(__import__("os").environ.get("VARIANTRY_ADMIT_DEADLINE_S", "0.2"))
 ADMIT_CACHE_TTL_S = 30.0
+ADMIT_MAX_INFLIGHT = 32   # load shedding: beyond this many slow-path decisions in flight, answer by policy at once
 
 
 class Store:
@@ -48,6 +49,8 @@ class Store:
         import concurrent.futures as _cf
         self._admit_cache: dict = {}
         self._admit_pool = _cf.ThreadPoolExecutor(max_workers=8, thread_name_prefix="admit")
+        self._admit_inflight = 0
+        self._admit_lock = threading.Lock()
         self.fleet, self.results, self.pub = Path(fleet), Path(results), pub
         self.reload()
 
@@ -126,11 +129,23 @@ class Store:
             adm = self._adm(service)
             ok = adm.get("decision") == "allow"
             return {"allowed": ok, "reason": "policy_allow" if ok else "policy_deny", "detail": adm.get("deny", [])}
+        fail_open = mode in ("warn", "audit")
+        with self._admit_lock:
+            shed = self._admit_inflight >= ADMIT_MAX_INFLIGHT
+            if not shed:
+                self._admit_inflight += 1
+        if shed:  # the backend is already saturated: don't queue behind it, answer by policy now
+            return {"service": service, "allowed": fail_open, "reason": "overload_fail_open" if fail_open else "overload_fail_closed",
+                    "detail": [f"more than {ADMIT_MAX_INFLIGHT} decisions in flight"], "mode": mode, "cache": "miss"}
+
+        def done(_):
+            with self._admit_lock:
+                self._admit_inflight -= 1
         fut = self._admit_pool.submit(compute)
+        fut.add_done_callback(done)
         try:
             raw = fut.result(timeout=ADMIT_DEADLINE_S)
         except cf.TimeoutError:
-            fail_open = mode in ("warn", "audit")
             return {"service": service, "allowed": fail_open, "reason": "deadline_fail_open" if fail_open else "deadline_fail_closed",
                     "detail": [f"decision took longer than {int(ADMIT_DEADLINE_S * 1000)} ms"], "mode": mode, "cache": "miss"}
         self._admit_cache[key] = (now, raw)
