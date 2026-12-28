@@ -1,0 +1,11 @@
+{
+ "identity_header": "X-User",
+ "users": ["alice", "bob"],
+ "setup_sql": [
+  "CREATE TABLE invoices(id INTEGER PRIMARY KEY, acct TEXT, total REAL)",
+  "CREATE TABLE receipts(id INTEGER PRIMARY KEY, owner TEXT, amount REAL)",
+  "INSERT INTO invoices VALUES (1, 'alice', 120.5), (2, 'bob', 80.0)",
+  "INSERT INTO receipts VALUES (1, 'alice', 42.0), (2, 'bob', 7.0)"
+ ],
+ "objects": {"invoice_id": {"alice": 1, "bob": 2}, "receipt_id": {"alice": 1, "bob": 2}}
+}

@@ -1,0 +1,15 @@
+{
+ "service": "variantry",
+ "window": "30d",
+ "slos": [
+  {"name": "admission-latency", "target": 0.999,
+   "description": "Deploys wait on admission. 99.9% of /v1/admit decisions must return in under 50 ms, or rollouts stall.",
+   "sli": {"kind": "latency", "route": "admit", "threshold_s": 0.05}},
+  {"name": "api-availability", "target": 0.999,
+   "description": "99.9% of API requests succeed (no 5xx). Teams query build, findings and exposure from CI and chat.",
+   "sli": {"kind": "availability"}},
+  {"name": "pr-scan-freshness", "target": 0.95,
+   "description": "95% of pull-request scan jobs finish within 60 s of submission, so the PR check is waiting on code review, not on us.",
+   "sli": {"kind": "freshness", "lane": "pr", "threshold_s": 60}}
+ ]
+}

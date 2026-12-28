@@ -1,0 +1,45 @@
+image:
+  repository: variantry
+  tag: dev
+  digest: ""            # set to pin by digest (recommended); takes precedence over tag
+  pullPolicy: IfNotPresent
+
+api:
+  replicas: 2
+  port: 8088
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { cpu: "1", memory: 256Mi }
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+  pdb:
+    minAvailable: 1
+
+workers:
+  enabled: true
+  processes: 2          # worker processes per pod (supervised; crashed ones are restarted)
+  storage: 1Gi          # queue database (SQLite, WAL). For multi-node workers, use the Postgres backend.
+  leaseSeconds: 4
+  resources:
+    requests: { cpu: 200m, memory: 256Mi }
+    limits: { cpu: "2", memory: 1Gi }
+
+webhook:
+  enabled: false        # Kubernetes validating admission webhook (needs TLS)
+  port: 8443
+  tlsSecret: variantry-webhook-tls
+  caBundle: ""          # base64 PEM of the CA that signed the serving cert
+  failurePolicy: Fail   # fail closed: if Variantry can't answer, pods in enforced namespaces are not admitted
+  timeoutSeconds: 2
+  namespaceLabel: variantry.dev/enforce   # only namespaces with this label = "true" are checked
+  exemptImages: ""      # comma-separated image prefixes to skip (e.g. a service-mesh sidecar)
+
+networkPolicy:
+  enabled: true
+  allowFromNamespaces: []   # extra namespaces allowed to call the API (labels: kubernetes.io/metadata.name)
+
+prometheusRule:
+  enabled: false        # needs the Prometheus Operator CRDs; rules are also in deploy/prometheus/

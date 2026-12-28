@@ -1,0 +1,152 @@
+{
+ "runs": [
+  {
+   "app": "examples/dynamic/orders-api",
+   "routes_tested": 2,
+   "results": [
+    {
+     "route": "/invoices/<int:invoice_id>",
+     "handler": "invoice",
+     "file": "app.py",
+     "static": "flagged",
+     "agreement": "false_positive",
+     "verdict": "refuted",
+     "why": "bob got 404; the ownership check holds at runtime",
+     "cwe": "CWE-639",
+     "evidence": {
+      "owner": {
+       "status": 200,
+       "sha256": "8b11a26a43afe291",
+       "bytes": 30
+      },
+      "cross_user": {
+       "status": 404,
+       "sha256": "e9639e3c4681ce85",
+       "bytes": 207
+      },
+      "anonymous": {
+       "status": 401,
+       "sha256": "671791ea344cd690",
+       "bytes": 317
+      },
+      "request": "GET /invoices/1 as X-User: bob"
+     }
+    },
+    {
+     "route": "/receipts/<int:receipt_id>",
+     "handler": "receipt",
+     "file": "app.py",
+     "static": "not flagged",
+     "agreement": "false_negative",
+     "verdict": "confirmed",
+     "why": "bob read alice's object: same 29-byte response",
+     "cwe": "CWE-639",
+     "evidence": {
+      "owner": {
+       "status": 200,
+       "sha256": "df1e49979b6544b4",
+       "bytes": 29
+      },
+      "cross_user": {
+       "status": 200,
+       "sha256": "df1e49979b6544b4",
+       "bytes": 29
+      },
+      "anonymous": {
+       "status": 401,
+       "sha256": "671791ea344cd690",
+       "bytes": 317
+      },
+      "request": "GET /receipts/1 as X-User: bob"
+     }
+    }
+   ],
+   "static_vs_dynamic": {
+    "true_positive": 0,
+    "false_positive": 1,
+    "false_negative": 1,
+    "true_negative": 0
+   },
+   "dynamic_seconds": 0.23,
+   "static_ms": 0.02,
+   "requests_sent": 6
+  },
+  {
+   "app": "examples/fleet/catalog-api",
+   "routes_tested": 2,
+   "results": [
+    {
+     "route": "/orders/<int:order_id>",
+     "handler": "order",
+     "file": "app.py",
+     "static": "flagged",
+     "agreement": "true_positive",
+     "verdict": "confirmed",
+     "why": "bob read alice's object: same 27-byte response",
+     "cwe": "CWE-639",
+     "evidence": {
+      "owner": {
+       "status": 200,
+       "sha256": "29fd8e310b86439d",
+       "bytes": 27
+      },
+      "cross_user": {
+       "status": 200,
+       "sha256": "29fd8e310b86439d",
+       "bytes": 27
+      },
+      "anonymous": {
+       "status": 401,
+       "sha256": "671791ea344cd690",
+       "bytes": 317
+      },
+      "request": "GET /orders/1 as X-User: bob"
+     }
+    },
+    {
+     "route": "/me/orders/<int:order_id>",
+     "handler": "my_order",
+     "file": "app.py",
+     "static": "not flagged",
+     "agreement": "true_negative",
+     "verdict": "refuted",
+     "why": "bob got 200 with no object; the query is scoped to the caller",
+     "cwe": "CWE-639",
+     "evidence": {
+      "owner": {
+       "status": 200,
+       "sha256": "29fd8e310b86439d",
+       "bytes": 27
+      },
+      "cross_user": {
+       "status": 200,
+       "sha256": "f51663888c0c1659",
+       "bytes": 15
+      },
+      "anonymous": {
+       "status": 401,
+       "sha256": "671791ea344cd690",
+       "bytes": 317
+      },
+      "request": "GET /me/orders/1 as X-User: bob"
+     }
+    }
+   ],
+   "static_vs_dynamic": {
+    "true_positive": 1,
+    "false_positive": 0,
+    "false_negative": 0,
+    "true_negative": 1
+   },
+   "dynamic_seconds": 0.32,
+   "static_ms": 0.07,
+   "requests_sent": 6
+  }
+ ],
+ "totals": {
+  "true_positive": 1,
+  "false_positive": 1,
+  "false_negative": 1,
+  "true_negative": 1
+ }
+}

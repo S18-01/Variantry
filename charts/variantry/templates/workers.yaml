@@ -1,0 +1,42 @@
+{{- if .Values.workers.enabled }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}-workers
+  labels: {{- include "variantry.labels" . | nindent 4 }}
+    app.kubernetes.io/component: workers
+spec:
+  serviceName: {{ .Release.Name }}-workers
+  replicas: 1   # the SQLite queue is single-node; the lease/fence protocol is storage-agnostic (see variantry/dist.py)
+  selector:
+    matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: workers }
+  template:
+    metadata:
+      labels: {{- include "variantry.labels" . | nindent 8 }}
+        app.kubernetes.io/component: workers
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext: {{- include "variantry.podSecurity" . | nindent 8 }}
+      containers:
+        - name: pool
+          image: {{ include "variantry.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["variantry.dist", "pool", "--db", "/data/queue.db", "--pack", "/app/results/pack.json",
+                 "--processes", "{{ .Values.workers.processes }}"]
+          env:
+            - { name: VARIANTRY_LEASE_S, value: {{ .Values.workers.leaseSeconds | quote }} }
+          resources: {{- toYaml .Values.workers.resources | nindent 12 }}
+          securityContext: {{- include "variantry.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 256Mi }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources: { requests: { storage: {{ .Values.workers.storage }} } }
+{{- end }}

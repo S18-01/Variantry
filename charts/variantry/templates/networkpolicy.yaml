@@ -1,0 +1,34 @@
+{{- if .Values.networkPolicy.enabled }}
+# Default deny for Variantry pods. The API (port 80/8088) is reachable only from this namespace,
+# listed namespaces and the API server (for the webhook); workers accept no inbound traffic.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-api
+  labels: {{- include "variantry.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: api }
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector: {}
+        {{- range .Values.networkPolicy.allowFromNamespaces }}
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ . }} } }
+        {{- end }}
+      ports: [{ port: {{ .Values.api.port }} }]
+    {{- if .Values.webhook.enabled }}
+    - ports: [{ port: {{ .Values.webhook.port }} }]   # the kube-apiserver calls the webhook; its source IP varies by distro
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-workers
+  labels: {{- include "variantry.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: workers }
+  policyTypes: ["Ingress"]
+  ingress: []
+{{- end }}

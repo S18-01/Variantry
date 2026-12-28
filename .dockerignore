@@ -1,0 +1,14 @@
+.git
+**/__pycache__
+**/*.pyc
+public
+site
+frontends
+bench
+codeql
+tests
+tools
+docs
+scripts
+results/audit*.jsonl
+*.db

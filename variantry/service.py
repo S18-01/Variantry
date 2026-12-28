@@ -16,6 +16,8 @@ Endpoints (the same RPCs are defined for gRPC in proto/variantry.proto):
   GET  /v1/services/{s}/admission                 the admission decision and why
   GET  /v1/owners/{owner}                         open work for an owner
   POST /v1/ask   {"question": "..."}              natural-language question -> one of the above
+  POST /v1/admit {"service", "subject_sha256", "mode"}  the admission hot path (SLO: 99.9% < 50 ms)
+  POST /v1/k8s/admit  AdmissionReview v1         Kubernetes validating webhook (TLS), same decision path
   GET  /healthz  /metrics (Prometheus)
 
 /v1/ask routes the question to exactly one endpoint. A model may do the
@@ -35,10 +37,17 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from . import attest as A
+from .slo import Metrics
+
+ADMIT_DEADLINE_S = float(__import__("os").environ.get("VARIANTRY_ADMIT_DEADLINE_S", "0.2"))
+ADMIT_CACHE_TTL_S = 30.0
 
 
 class Store:
     def __init__(self, fleet: str, results: str, pub: str | None = None):
+        import concurrent.futures as _cf
+        self._admit_cache: dict = {}
+        self._admit_pool = _cf.ThreadPoolExecutor(max_workers=8, thread_name_prefix="admit")
         self.fleet, self.results, self.pub = Path(fleet), Path(results), pub
         self.reload()
 
@@ -79,6 +88,111 @@ class Store:
             return {"service": s, "decision": "no attestation", "deny": ["no assurance attestation for this service"]}
         return {"service": s, "decision": "allow" if d["allow"] else "deny", "deny": d["deny"], "warn": d.get("warn", []),
                 "waived": d.get("waived", []), "summary": d["summary"]}
+
+    # ---- admission webhook (hot path) ----
+    def admit_decision(self, service: str, subject: str | None, mode: str = "enforce") -> dict:
+        """Decide whether a workload may run. Fast path: a TTL cache keyed by
+        (service, digest). Slow path runs under a deadline; if it is missed the
+        answer follows the failure policy: enforce -> deny (fail closed),
+        warn/audit -> allow with a warning (fail open). The digest must match the
+        attested subject, so a cached allow can never cover a different image."""
+        import os
+        import concurrent.futures as cf
+        key = (service, subject or "")          # the cache holds the raw policy result, never a mode-adjusted one
+
+        def apply_mode(raw: dict, cache: str) -> dict:
+            res = {"service": service, **raw, "mode": mode, "cache": cache}
+            if mode in ("warn", "audit") and not raw["allowed"]:
+                res.update(allowed=True, warn=raw["detail"], reason=raw["reason"] + "_warn_only")
+            return res
+
+        now = time.time()
+        hit = self._admit_cache.get(key)
+        if hit and now - hit[0] < ADMIT_CACHE_TTL_S:
+            return apply_mode(hit[1], "hit")
+
+        def compute():
+            delay = float(os.environ.get("VARIANTRY_FAULT_ADMIT_DELAY", "0") or 0)
+            if delay:
+                time.sleep(delay)  # fault injection for SLO / deadline tests
+            if service not in self.services:
+                return {"allowed": False, "reason": "unknown_service", "detail": ["service has no attestation"]}
+            attested = (self.build(service) or {}).get("subject_sha256")
+            if not subject:
+                return {"allowed": False, "reason": "unpinned_image", "detail": ["deploys must reference an image by digest"]}
+            if not attested or subject != attested:
+                return {"allowed": False, "reason": "digest_mismatch",
+                        "detail": [f"image {subject[:12]} is not the attested build {(attested or 'none')[:12]}"]}
+            adm = self._adm(service)
+            ok = adm.get("decision") == "allow"
+            return {"allowed": ok, "reason": "policy_allow" if ok else "policy_deny", "detail": adm.get("deny", [])}
+        fut = self._admit_pool.submit(compute)
+        try:
+            raw = fut.result(timeout=ADMIT_DEADLINE_S)
+        except cf.TimeoutError:
+            fail_open = mode in ("warn", "audit")
+            return {"service": service, "allowed": fail_open, "reason": "deadline_fail_open" if fail_open else "deadline_fail_closed",
+                    "detail": [f"decision took longer than {int(ADMIT_DEADLINE_S * 1000)} ms"], "mode": mode, "cache": "miss"}
+        self._admit_cache[key] = (now, raw)
+        return apply_mode(raw, "miss")
+
+    # ---- Kubernetes validating webhook ----
+    POD_SPEC_PATHS = {"Pod": ("spec",), "Deployment": ("spec", "template", "spec"), "StatefulSet": ("spec", "template", "spec"),
+                      "DaemonSet": ("spec", "template", "spec"), "ReplicaSet": ("spec", "template", "spec"),
+                      "Job": ("spec", "template", "spec"), "CronJob": ("spec", "jobTemplate", "spec", "template", "spec")}
+
+    def k8s_review(self, review: dict) -> dict:
+        """AdmissionReview v1 in, AdmissionReview v1 out. Every container image must be
+        pinned by digest and equal the attested build of the service named by the
+        `variantry.dev/service` label; the policy decision is the same one /v1/admit makes."""
+        import os
+        import re as _re
+        req = review.get("request") or {}
+        uid = req.get("uid", "")
+        obj = req.get("object") or {}
+        kind = (req.get("kind") or {}).get("kind") or obj.get("kind", "")
+        meta = obj.get("metadata") or {}
+        spec = obj
+        for k in self.POD_SPEC_PATHS.get(kind, ()):
+            spec = (spec or {}).get(k) or {}
+        tmeta = ((obj.get("spec") or {}).get("template") or {}).get("metadata") or {}
+        labels = {**(meta.get("labels") or {}), **(tmeta.get("labels") or {})}
+        ann = {**(meta.get("annotations") or {}), **(tmeta.get("annotations") or {})}
+        mode = ann.get("variantry.dev/mode", "enforce")
+        mode = mode if mode in ("enforce", "warn", "audit") else "enforce"
+        exempt = [x for x in os.environ.get("VARIANTRY_EXEMPT_IMAGES", "").split(",") if x]
+        svc = labels.get("variantry.dev/service")
+        containers = [c for key in ("initContainers", "containers", "ephemeralContainers") for c in (spec.get(key) or [])]
+        problems, warnings, decisions = [], [], []
+        if kind not in self.POD_SPEC_PATHS:
+            return self._review(uid, True, "", [f"kind {kind} is not checked"])
+        if not svc:
+            problems.append("missing label variantry.dev/service")
+        for c in containers:
+            img = c.get("image", "")
+            if any(img.startswith(e) for e in exempt):
+                continue
+            m = _re.search(r"@sha256:([0-9a-f]{64})$", img)
+            if not svc:
+                continue
+            d = self.admit_decision(svc, m.group(1) if m else None, mode)
+            decisions.append(d)
+            if not d["allowed"]:
+                problems.append(f"{c.get('name')}: {d['reason']}: {'; '.join(d['detail'][:2])}")
+            elif d.get("warn"):
+                warnings.append(f"{c.get('name')}: {d['reason']}: {'; '.join(d['warn'][:2])}")
+        if problems and mode in ("warn", "audit"):
+            return self._review(uid, True, "", warnings + problems, decisions)
+        return self._review(uid, not problems, "; ".join(problems), warnings, decisions)
+
+    @staticmethod
+    def _review(uid, allowed, message, warnings, decisions=()):
+        resp = {"uid": uid, "allowed": allowed}
+        if not allowed:
+            resp["status"] = {"code": 403, "reason": "Forbidden", "message": "variantry: " + message}
+        if warnings:
+            resp["warnings"] = ["variantry: " + w for w in warnings][:20]
+        return {"apiVersion": "admission.k8s.io/v1", "kind": "AdmissionReview", "response": resp}
 
     def summary(self, s):
         return {"service": s, "build": self.build(s), "admission": self._adm(s),
@@ -246,8 +360,27 @@ def make_handler(store: Store, client=None):
         (r"^/v1/exposure/([\w.@/-]+)$", lambda m: store.exposure(unquote(m[1]).split("@<")[0], (unquote(m[1]).split("@<") + [None])[1])),
     ]
 
+    metrics = Metrics()
+    store.http_metrics = metrics
+    names = ["list", "summary", "build", "dependency", "findings", "admission", "owner", "exposure"]
+
     class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def setup(self):
+            super().setup()
+            import socket
+            # one response = headers + body in two writes; without this, Nagle + delayed ACK
+            # adds ~40 ms to every keep-alive request (found by tools/loadtest.py)
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+        def handle_one_request(self):
+            self._t0 = time.perf_counter()
+            self._route = "other"
+            super().handle_one_request()
+
         def _send(self, code, body, ctype="application/json"):
+            metrics.observe(getattr(self, "_route", "other"), time.perf_counter() - getattr(self, "_t0", time.perf_counter()), code)
             data = body if isinstance(body, bytes) else (json.dumps(body, indent=2).encode() if ctype == "application/json" else body.encode())
             self.send_response(code)
             self.send_header("Content-Type", ctype)
@@ -257,20 +390,49 @@ def make_handler(store: Store, client=None):
 
         def do_GET(self):
             if self.path == "/healthz":
+                self._route = "healthz"
                 return self._send(200, {"ok": True, "services": len(store.services)})
             if self.path == "/metrics":
-                return self._send(200, store.metrics(), "text/plain; version=0.0.4")
-            for rx, fn in routes:
+                self._route = "metrics"
+                return self._send(200, store.metrics() + metrics.render(), "text/plain; version=0.0.4")
+            for (rx, fn), name in zip(routes, names):
                 m = re.match(rx, self.path.split("?")[0])
                 if m:
+                    self._route = name
                     res = fn(m)
                     return self._send(200, res) if res is not None else self._send(404, {"error": "not found"})
             self._send(404, {"error": "no such endpoint"})
 
         def do_POST(self):
+            n = int(self.headers.get("Content-Length", "0") or 0)
+            if self.path == "/v1/admit":
+                self._route = "admit"
+                if n > 2048:
+                    return self._send(413, {"error": "request too large"})
+                try:
+                    req = json.loads(self.rfile.read(n) or b"{}")
+                except json.JSONDecodeError:
+                    return self._send(400, {"error": "JSON body required"})
+                svc, mode = str(req.get("service", "")), str(req.get("mode", "enforce"))
+                if mode not in ("enforce", "warn", "audit"):
+                    return self._send(400, {"error": "mode must be enforce, warn or audit"})
+                res = store.admit_decision(svc, req.get("subject_sha256"), mode)
+                metrics.decision("allow" if res["allowed"] else "deny", res["reason"])
+                return self._send(200, res)
+            if self.path == "/v1/k8s/admit":
+                self._route = "admit"
+                if n > 1_000_000:
+                    return self._send(413, {"error": "request too large"})
+                try:
+                    review = json.loads(self.rfile.read(n) or b"{}")
+                except json.JSONDecodeError:
+                    return self._send(400, {"error": "AdmissionReview JSON required"})
+                out = store.k8s_review(review)
+                metrics.decision("allow" if out["response"]["allowed"] else "deny", "k8s")
+                return self._send(200, out)
             if self.path != "/v1/ask":
                 return self._send(404, {"error": "no such endpoint"})
-            n = int(self.headers.get("Content-Length", "0") or 0)
+            self._route = "ask"
             if n > 4096:
                 return self._send(413, {"error": "question too long"})
             try:
@@ -286,12 +448,20 @@ def make_handler(store: Store, client=None):
     return H
 
 
-def serve(store: Store, port: int, client=None, background=False):
-    srv = ThreadingHTTPServer(("127.0.0.1", port), make_handler(store, client))
+def serve(store: Store, port: int, client=None, background=False, host: str = "127.0.0.1",
+          tls_cert: str | None = None, tls_key: str | None = None):
+    srv = ThreadingHTTPServer((host, port), make_handler(store, client))
+    srv.daemon_threads = True
+    if tls_cert:
+        import ssl
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(tls_cert, tls_key)
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
     if background:
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         return srv
-    print(f"variantry service on http://127.0.0.1:{port}")
+    print(f"variantry service on {'https' if tls_cert else 'http'}://{host}:{port}", flush=True)
     srv.serve_forever()
 
 
@@ -301,6 +471,8 @@ def main(argv=None):
     ap.add_argument("--results", default="results")
     ap.add_argument("--pub", help="public key to verify attestations")
     ap.add_argument("--port", type=int, default=8088)
+    ap.add_argument("--host", default="127.0.0.1", help="bind address (0.0.0.0 inside a container)")
+    ap.add_argument("--tls-cert"); ap.add_argument("--tls-key")
     ap.add_argument("--model", action="store_true")
     ap.add_argument("--ask", help="answer one question and exit")
     a = ap.parse_args(argv)
@@ -313,7 +485,7 @@ def main(argv=None):
         r = st.answer(a.ask, client)
         print(json.dumps({"routed_to": r["routed_to"], "answer": r["answer"]}, indent=2))
         return 0
-    serve(st, a.port, client)
+    serve(st, a.port, client, host=a.host, tls_cert=a.tls_cert, tls_key=a.tls_key)
 
 
 if __name__ == "__main__":

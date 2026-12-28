@@ -1,0 +1,9 @@
+{{- if .Values.prometheusRule.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ .Release.Name }}-slo
+  labels: {{- include "variantry.labels" . | nindent 4 }}
+spec:
+{{ .Files.Get "files/variantry-slo-rules.yaml" | indent 2 }}
+{{- end }}

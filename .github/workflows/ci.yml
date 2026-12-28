@@ -22,7 +22,7 @@ jobs:
         with: { go-version: "1.22", cache: false }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "21" }
-      - run: pip install pytest cryptography pyyaml
+      - run: pip install pytest cryptography pyyaml flask
       - run: python -m pytest -q
       - name: Admission policy tests (OPA)
         run: |
@@ -495,3 +495,89 @@ jobs:
             variantry.sarif
             att-*.sigstore.json
             pred-*.json
+
+  test-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.22", cache: false }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "21" }
+      - run: pip install pytest cryptography pyyaml flask
+      - run: python -m pytest -q
+
+  slo-and-chaos:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install cryptography pyyaml
+      - name: Distributed scan survives killed and frozen workers (3 seeds, real CPython stdlib)
+        run: |
+          mkdir -p ci-chaos
+          for s in 7 8 9; do python tools/chaos_scan.py --roots "$(python -c 'import sysconfig;print(sysconfig.get_paths()["stdlib"])')" --limit 1500 --workers 4 --seed $s --out ci-chaos/chaos-$s.json; done
+      - name: Load test the API against its SLOs, with fault injection
+        run: |
+          python tools/loadtest.py --seconds 20 --clients 16 --out ci-chaos/slo-load.json
+          python -m variantry.slo check --spec slo/slo.json --run ci-chaos/slo-load.json
+      - name: Generated alert rules are in sync with the SLO spec
+        run: |
+          python -m variantry.slo render --spec slo/slo.json --out /tmp/deploy
+          diff -u deploy/prometheus/variantry-slo-rules.yaml /tmp/deploy/prometheus/variantry-slo-rules.yaml
+          diff -u deploy/prometheus/variantry-slo-rules.yaml charts/variantry/files/variantry-slo-rules.yaml
+      - uses: actions/upload-artifact@v4
+        with: { name: slo-and-chaos, path: ci-chaos/ }
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - name: Lint and schema-check the Helm chart
+        run: |
+          helm lint charts/variantry --set webhook.enabled=true --set webhook.caBundle=Zm9v
+          helm template t charts/variantry --set webhook.enabled=true --set webhook.caBundle=Zm9v --set prometheusRule.enabled=true > rendered.yaml
+          curl -sSfL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz kubeconform
+          ./kubeconform -strict -summary -ignore-missing-schemas rendered.yaml
+      - name: Check the alert rules with promtool
+        run: |
+          curl -sSfL https://github.com/prometheus/prometheus/releases/download/v2.54.1/prometheus-2.54.1.linux-amd64.tar.gz | tar xz
+          ./prometheus-2.54.1.linux-amd64/promtool check rules deploy/prometheus/variantry-slo-rules.yaml
+      - name: Build the image
+        run: docker build -t variantry:ci .
+      - name: Image runs as non-root on a read-only root filesystem
+        run: |
+          test "$(docker run --rm --entrypoint id variantry:ci -u)" = "10001"
+          docker run --rm --read-only --tmpfs /tmp variantry:ci variantry.service --ask "can search-api deploy?"
+      - name: SBOM of the image (CycloneDX)
+        uses: anchore/sbom-action@v0
+        with: { image: "variantry:ci", format: cyclonedx-json, output-file: variantry-image.cdx.json, upload-artifact: false }
+      - name: Vulnerability gate on the image (fail on fixable critical)
+        uses: anchore/scan-action@v4
+        with: { image: "variantry:ci", fail-build: true, severity-cutoff: critical, only-fixed: true, output-format: table }
+      - uses: actions/upload-artifact@v4
+        with: { name: image-sbom, path: variantry-image.cdx.json }
+
+  k8s-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install cryptography pyyaml
+      - uses: azure/setup-helm@v4
+      - uses: helm/kind-action@v1
+        with: { cluster_name: variantry-e2e, wait: 120s }
+      - name: Deploy Variantry and test the admission webhook, fail-closed and worker recovery
+        run: CLUSTER=variantry-e2e tools/k8s_e2e.sh
+      - name: Debug on failure
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide
+          kubectl -n variantry describe pods | tail -80
+          kubectl -n variantry logs deploy/variantry-api --all-containers --tail=80 || true

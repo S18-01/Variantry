@@ -1,0 +1,111 @@
+{
+ "corpus": "CPython 3.12 stdlib + system dist-packages (real code)",
+ "runs": [
+  {
+   "corpus_files": 1645,
+   "unique_contents": 1547,
+   "jobs": 63,
+   "findings": 59,
+   "workers": 4,
+   "workers_killed": 21,
+   "replacements_started": 21,
+   "zombie_paused_s": 3.75,
+   "lease_s": 1.5,
+   "events": {
+    "done": 63,
+    "lease": 82,
+    "lease_expired": 19,
+    "stale_write_rejected": 1
+   },
+   "pr_wait_s": 0.045,
+   "pr_done_s": 0.053,
+   "backlog_jobs_still_open_when_pr_leased": 58,
+   "reference_s": 18.03,
+   "distributed_s": 17.45,
+   "checks": {
+    "findings_identical_to_single_process": true,
+    "every_job_committed_exactly_once": true,
+    "no_dead_letters": true,
+    "zombie_stale_write_rejected": true,
+    "expired_leases_recovered": true,
+    "resubmit_was_idempotent": true,
+    "pr_job_jumped_backlog": true
+   },
+   "passed": true,
+   "seed": 7
+  },
+  {
+   "corpus_files": 1645,
+   "unique_contents": 1547,
+   "jobs": 63,
+   "findings": 59,
+   "workers": 4,
+   "workers_killed": 20,
+   "replacements_started": 20,
+   "zombie_paused_s": 3.75,
+   "lease_s": 1.5,
+   "events": {
+    "done": 63,
+    "lease": 82,
+    "lease_expired": 19,
+    "stale_write_rejected": 1
+   },
+   "pr_wait_s": 0.036,
+   "pr_done_s": 0.045,
+   "backlog_jobs_still_open_when_pr_leased": 58,
+   "reference_s": 15.5,
+   "distributed_s": 16.88,
+   "checks": {
+    "findings_identical_to_single_process": true,
+    "every_job_committed_exactly_once": true,
+    "no_dead_letters": true,
+    "zombie_stale_write_rejected": true,
+    "expired_leases_recovered": true,
+    "resubmit_was_idempotent": true,
+    "pr_job_jumped_backlog": true
+   },
+   "passed": true,
+   "seed": 8
+  },
+  {
+   "corpus_files": 1645,
+   "unique_contents": 1547,
+   "jobs": 63,
+   "findings": 59,
+   "workers": 4,
+   "workers_killed": 19,
+   "replacements_started": 19,
+   "zombie_paused_s": 3.75,
+   "lease_s": 1.5,
+   "events": {
+    "done": 63,
+    "lease": 81,
+    "lease_expired": 18,
+    "stale_write_rejected": 1
+   },
+   "pr_wait_s": 0.008,
+   "pr_done_s": 0.016,
+   "backlog_jobs_still_open_when_pr_leased": 58,
+   "reference_s": 16.08,
+   "distributed_s": 16.25,
+   "checks": {
+    "findings_identical_to_single_process": true,
+    "every_job_committed_exactly_once": true,
+    "no_dead_letters": true,
+    "zombie_stale_write_rejected": true,
+    "expired_leases_recovered": true,
+    "resubmit_was_idempotent": true,
+    "pr_job_jumped_backlog": true
+   },
+   "passed": true,
+   "seed": 9
+  }
+ ],
+ "all_passed": true,
+ "totals": {
+  "workers_killed": 60,
+  "leases_recovered": 56,
+  "stale_writes_rejected": 3,
+  "jobs": 189
+ }
+}

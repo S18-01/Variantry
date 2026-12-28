@@ -1,0 +1,81 @@
+{
+ "steady": {
+  "seconds": 20.0,
+  "clients": 16,
+  "requests": 54691,
+  "rps": 2734.6,
+  "admit_p50_ms": 5.49,
+  "admit_p99_ms": 14.7,
+  "admit_p999_ms": 19.48,
+  "codes": {
+   "200": 54691
+  },
+  "cache_hit_ratio": 0.999
+ },
+ "fault": {
+  "injected_delay_ms": 400,
+  "deadline_ms": 200,
+  "requests": 564,
+  "enforce_misses": 213,
+  "warn_misses": 187,
+  "max_latency_ms": 206.4
+ },
+ "sli": {
+  "admission-latency": {
+   "ratio": 1.0,
+   "total": 38313
+  },
+  "api-availability": {
+   "ratio": 1.0,
+   "total": 54691
+  },
+  "pr-scan-freshness": {
+   "ratio": 1.0,
+   "total": 3
+  }
+ },
+ "slo": {
+  "admission-latency": {
+   "measured": 1.0,
+   "target": 0.999,
+   "events": 38313,
+   "budget_used": 0.0,
+   "ok": true
+  },
+  "api-availability": {
+   "measured": 1.0,
+   "target": 0.999,
+   "events": 54691,
+   "budget_used": 0.0,
+   "ok": true
+  },
+  "pr-scan-freshness": {
+   "measured": 1.0,
+   "target": 0.95,
+   "events": 3,
+   "budget_used": 0.0,
+   "ok": true
+  }
+ },
+ "safety": {
+  "wrong_digest_never_allowed_in_enforce": true,
+  "server_histogram_agrees_with_client": true,
+  "fault_enforce_fails_closed": true,
+  "fault_warn_fails_open": true,
+  "fault_no_request_hangs": true
+ },
+ "passed": true,
+ "host": "2 CPU, Python 3.13.18, ThreadingHTTPServer",
+ "before_fix": {
+  "rps": 360.9,
+  "admit_p50_ms": 43.98,
+  "admit_p99_ms": 48.58,
+  "admit_p999_ms": 50.59,
+  "admission_latency_sli": 0.99841,
+  "slo_met": false,
+  "bugs_found": [
+   "Nagle + delayed ACK added ~40 ms to every keep-alive response (fixed with TCP_NODELAY)",
+   "decision cache stored warn-mode results, so an enforce request with a wrong digest was allowed from cache (fixed: cache raw policy result, apply mode after)"
+  ]
+ }
+}

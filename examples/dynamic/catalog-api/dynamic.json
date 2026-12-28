@@ -1,0 +1,12 @@
+{
+ "app_dir": "examples/fleet/catalog-api",
+ "identity_header": "X-User",
+ "users": ["alice", "bob"],
+ "setup_sql": [
+  "CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT)",
+  "CREATE TABLE orders(id INTEGER PRIMARY KEY, user_id TEXT, total REAL)",
+  "INSERT INTO items VALUES (1, 'lamp')",
+  "INSERT INTO orders VALUES (1, 'alice', 99.0), (2, 'bob', 15.0)"
+ ],
+ "objects": {"order_id": {"alice": 1, "bob": 2}}
+}

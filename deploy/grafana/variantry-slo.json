@@ -1,0 +1,213 @@
+{
+ "title": "Variantry SLOs",
+ "uid": "variantry-slo",
+ "schemaVersion": 39,
+ "time": {
+  "from": "now-7d",
+  "to": "now"
+ },
+ "panels": [
+  {
+   "type": "stat",
+   "title": "admission-latency: SLI (30d target 99.9%)",
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 8,
+    "h": 6
+   },
+   "targets": [
+    {
+     "expr": "1 - variantry:slo_error_ratio:admission_latency:3d"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit"
+    }
+   }
+  },
+  {
+   "type": "gauge",
+   "title": "admission-latency: error budget left",
+   "gridPos": {
+    "x": 8,
+    "y": 0,
+    "w": 8,
+    "h": 6
+   },
+   "targets": [
+    {
+     "expr": "1 - (variantry:slo_error_ratio:admission_latency:3d / 0.0010000000000000009)"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit",
+     "min": 0,
+     "max": 1
+    }
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "admission-latency: burn rate (1h / 6h)",
+   "gridPos": {
+    "x": 16,
+    "y": 0,
+    "w": 8,
+    "h": 6
+   },
+   "targets": [
+    {
+     "expr": "variantry:slo_error_ratio:admission_latency:1h / 0.0010000000000000009",
+     "legendFormat": "1h"
+    },
+    {
+     "expr": "variantry:slo_error_ratio:admission_latency:6h / 0.0010000000000000009",
+     "legendFormat": "6h"
+    }
+   ]
+  },
+  {
+   "type": "stat",
+   "title": "api-availability: SLI (30d target 99.9%)",
+   "gridPos": {
+    "x": 0,
+    "y": 6,
+    "w": 8,
+    "h": 6
+   },
+   "targets": [
+    {
+     "expr": "1 - variantry:slo_error_ratio:api_availability:3d"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit"
+    }
+   }
+  },
+  {
+   "type": "gauge",
+   "title": "api-availability: error budget left",
+   "gridPos": {
+    "x": 8,
+    "y": 6,
+    "w": 8,
+    "h": 6
+   },
+   "targets": [
+    {
+     "expr": "1 - (variantry:slo_error_ratio:api_availability:3d / 0.0010000000000000009)"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit",
+     "min": 0,
+     "max": 1
+    }
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "api-availability: burn rate (1h / 6h)",
+   "gridPos": {
+    "x": 16,
+    "y": 6,
+    "w": 8,
+    "h": 6
+   },
+   "targets": [
+    {
+     "expr": "variantry:slo_error_ratio:api_availability:1h / 0.0010000000000000009",
+     "legendFormat": "1h"
+    },
+    {
+     "expr": "variantry:slo_error_ratio:api_availability:6h / 0.0010000000000000009",
+     "legendFormat": "6h"
+    }
+   ]
+  },
+  {
+   "type": "stat",
+   "title": "pr-scan-freshness: SLI (30d target 95%)",
+   "gridPos": {
+    "x": 0,
+    "y": 12,
+    "w": 8,
+    "h": 6
+   },
+   "targets": [
+    {
+     "expr": "1 - variantry:slo_error_ratio:pr_scan_freshness:3d"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit"
+    }
+   }
+  },
+  {
+   "type": "gauge",
+   "title": "pr-scan-freshness: error budget left",
+   "gridPos": {
+    "x": 8,
+    "y": 12,
+    "w": 8,
+    "h": 6
+   },
+   "targets": [
+    {
+     "expr": "1 - (variantry:slo_error_ratio:pr_scan_freshness:3d / 0.050000000000000044)"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit",
+     "min": 0,
+     "max": 1
+    }
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "pr-scan-freshness: burn rate (1h / 6h)",
+   "gridPos": {
+    "x": 16,
+    "y": 12,
+    "w": 8,
+    "h": 6
+   },
+   "targets": [
+    {
+     "expr": "variantry:slo_error_ratio:pr_scan_freshness:1h / 0.050000000000000044",
+     "legendFormat": "1h"
+    },
+    {
+     "expr": "variantry:slo_error_ratio:pr_scan_freshness:6h / 0.050000000000000044",
+     "legendFormat": "6h"
+    }
+   ]
+  },
+  {
+   "type": "timeseries",
+   "title": "Admission decisions",
+   "gridPos": {
+    "x": 0,
+    "y": 18,
+    "w": 24,
+    "h": 7
+   },
+   "targets": [
+    {
+     "expr": "sum by (decision, reason) (rate(variantry_admission_decisions_total[5m]))",
+     "legendFormat": "{{decision}} {{reason}}"
+    }
+   ]
+  }
+ ]
+}
