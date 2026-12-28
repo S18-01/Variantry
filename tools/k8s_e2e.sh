@@ -80,7 +80,8 @@ expect_admit "back up: the attested build is admitted again" "$(deploy search "$
 echo "--- metrics"
 kubectl -n "$NS" port-forward svc/variantry 18080:80 >/dev/null 2>&1 & PF=$!
 sleep 3
-if curl -sf localhost:18080/metrics | grep -q 'variantry_admission_decisions_total'; then ok "Prometheus metrics exported (admission decisions, latency histogram)"; else bad "metrics missing"; fi
+m=$(curl -sf localhost:18080/metrics || true)
+if grep -q 'variantry_admission_decisions_total' <<<"$m"; then ok "Prometheus metrics exported (admission decisions, latency histogram)"; else bad "metrics missing"; fi
 kill $PF || true
 
 echo "--- distributed workers"
@@ -95,7 +96,8 @@ done
 echo "$st"
 python3 -c "import json,sys; j=json.loads(sys.argv[1])['jobs']; sys.exit(0 if j.get('done',0)>0 and j.get('dead',0)==0 and j.get('queued',0)+j.get('leased',0)==0 else 1)" "$st" \
   && ok "scan finished after a worker was SIGKILLed mid-run (no dead letters)" || bad "scan did not finish cleanly"
-kubectl -n "$NS" logs sts/variantry-workers -c pool | grep -q worker_restarted && ok "supervisor restarted the killed worker" || bad "no restart logged"
+logs=$(kubectl -n "$NS" logs sts/variantry-workers -c pool)   # not piped into grep -q: with pipefail that reports SIGPIPE as failure
+if grep -q worker_restarted <<<"$logs"; then ok "supervisor restarted the killed worker"; else bad "no restart logged: $(tail -5 <<<"$logs")"; fi
 
 echo "=== $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

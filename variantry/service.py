@@ -405,7 +405,8 @@ def make_handler(store: Store, client=None):
 
         def do_POST(self):
             n = int(self.headers.get("Content-Length", "0") or 0)
-            if self.path == "/v1/admit":
+            path = self.path.split("?", 1)[0]   # the kube-apiserver calls /v1/k8s/admit?timeout=2s
+            if path == "/v1/admit":
                 self._route = "admit"
                 if n > 2048:
                     return self._send(413, {"error": "request too large"})
@@ -419,7 +420,7 @@ def make_handler(store: Store, client=None):
                 res = store.admit_decision(svc, req.get("subject_sha256"), mode)
                 metrics.decision("allow" if res["allowed"] else "deny", res["reason"])
                 return self._send(200, res)
-            if self.path == "/v1/k8s/admit":
+            if path == "/v1/k8s/admit":
                 self._route = "admit"
                 if n > 1_000_000:
                     return self._send(413, {"error": "request too large"})
@@ -430,7 +431,7 @@ def make_handler(store: Store, client=None):
                 out = store.k8s_review(review)
                 metrics.decision("allow" if out["response"]["allowed"] else "deny", "k8s")
                 return self._send(200, out)
-            if self.path != "/v1/ask":
+            if path != "/v1/ask":
                 return self._send(404, {"error": "no such endpoint"})
             self._route = "ask"
             if n > 4096:

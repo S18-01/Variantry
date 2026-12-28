@@ -556,15 +556,16 @@ jobs:
       - name: SBOM of the image (CycloneDX)
         uses: anchore/sbom-action@v0
         with: { image: "variantry:ci", format: cyclonedx-json, output-file: variantry-image.cdx.json, upload-artifact: false }
-      - name: Scan the image (Grype)
-        id: grype
-        uses: anchore/scan-action@v4
-        with: { image: "variantry:ci", fail-build: false, only-fixed: true, output-format: json }
-      - name: Vulnerability gate (fail on fixable critical; each finding becomes an annotation)
+      - name: Vulnerability gate (Grype; fail on fixable critical, each finding becomes an annotation)
         run: |
-          python3 - "${{ steps.grype.outputs.json }}" <<'PY'
+          curl -sSfL https://raw.githubusercontent.com/anchore/grype/main/install.sh | sh -s -- -b /usr/local/bin
+          grype variantry:ci --only-fixed -o json > grype.json
+          python3 - <<'PY'
           import json, sys
-          m = json.load(open(sys.argv[1]))["matches"]
+          try:
+              m = json.load(open("grype.json"))["matches"]
+          except Exception as e:
+              print(f"::error::could not read the Grype report: {e}"); sys.exit(1)
           fixable = lambda x: x["vulnerability"].get("fix", {}).get("versions")
           crit = [x for x in m if x["vulnerability"]["severity"] == "Critical" and fixable(x)]
           high = [x for x in m if x["vulnerability"]["severity"] == "High" and fixable(x)]
@@ -572,7 +573,7 @@ jobs:
               v, a = x["vulnerability"], x["artifact"]
               lvl = "error" if v["severity"] == "Critical" else "warning"
               print(f"::{lvl}::{v['severity']} {v['id']} in {a['name']} {a['version']} ({a['type']}); fixed in {', '.join(v['fix']['versions'])}")
-          print(f"fixable: {len(crit)} critical, {len(high)} high, {len(m)} total matches")
+          print(f"::notice::Grype: {len(crit)} fixable critical, {len(high)} fixable high, {len(m)} fixable matches in total")
           sys.exit(1 if crit else 0)
           PY
       - uses: actions/upload-artifact@v4

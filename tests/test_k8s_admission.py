@@ -71,7 +71,8 @@ def test_webhook_serves_over_tls(store, tmp_path):
         ctx = ssl.create_default_context(cafile=str(crt))
         c = http.client.HTTPSConnection("localhost", 18443, context=ctx, timeout=5)
         d = store.build("search-api")["subject_sha256"]
-        c.request("POST", "/v1/k8s/admit", json.dumps(review("Pod", f"r/search-api@sha256:{d}", template=False)))
+        # the kube-apiserver appends ?timeout=...; this once returned 404 (found by the kind e2e test)
+        c.request("POST", "/v1/k8s/admit?timeout=2s", json.dumps(review("Pod", f"r/search-api@sha256:{d}", template=False)))
         assert json.loads(c.getresponse().read())["response"]["allowed"] is True
     finally:
         srv.shutdown()
