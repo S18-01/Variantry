@@ -69,22 +69,37 @@ class App:
             con.execute(stmt)
         con.commit(); con.close()
         self.port = _free_port()
-        env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(self.cwd), "PYTHONDONTWRITEBYTECODE": "1"}
+        home = self.tmp / "home"
+        home.mkdir()
+        # scrubbed environment: no secrets or tokens from the caller, but a private home and temp dir
+        env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(self.cwd), "PYTHONDONTWRITEBYTECODE": "1",
+               "HOME": str(home), "TMPDIR": str(home), "LANG": "C.UTF-8"}
+        self.log = open(self.tmp / "app.log", "w+b")
         code = (f"import {module} as m; m.app.run(host='127.0.0.1', port={self.port}, debug=False, use_reloader=False)")
         self.proc = subprocess.Popen([sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, {str(self.cwd)!r}); " + code],
-                                     cwd=self.cwd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        deadline = time.time() + 15
+                                     cwd=self.cwd, env=env, stdout=self.log, stderr=subprocess.STDOUT)
+        deadline = time.time() + float(os.environ.get("VARIANTRY_DYN_START_S", "40"))
         while time.time() < deadline:
             try:
                 socket.create_connection(("127.0.0.1", self.port), timeout=0.2).close()
                 break
             except OSError:
                 if self.proc.poll() is not None:
-                    raise RuntimeError("app exited during start-up")
+                    tail = self._tail()
+                    self.close()
+                    raise RuntimeError(f"app exited during start-up: {tail}")
                 time.sleep(0.1)
         else:
+            tail = self._tail()
             self.close()
-            raise RuntimeError("app did not start")
+            raise RuntimeError(f"app did not start: {tail}")
+
+    def _tail(self) -> str:
+        try:
+            self.log.flush(); self.log.seek(0)
+            return self.log.read().decode("utf-8", "replace")[-800:] or "(no output)"
+        except (OSError, ValueError):
+            return "(no output)"
 
     def _guess_db(self) -> str:
         for p in self.cwd.glob("*.py"):
@@ -105,6 +120,8 @@ class App:
                 "body": body[:200].decode("utf-8", "replace"), "ms": round((time.perf_counter() - t) * 1000, 1)}
 
     def close(self):
+        if getattr(self, "log", None) and not self.log.closed:
+            self.log.close()
         if getattr(self, "proc", None) and self.proc.poll() is None:
             self.proc.terminate()
             try:
