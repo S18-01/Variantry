@@ -5,8 +5,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 CLUSTER="${CLUSTER:-variantry-e2e}"; NS=variantry; APPS=apps; IMG=variantry:e2e
 pass=0; fail=0
+GHA="${GITHUB_ACTIONS:-}"
+trap 'echo "${GHA:+::error::}e2e step failed (line $LINENO): $BASH_COMMAND"' ERR
 ok()  { echo "PASS  $*"; pass=$((pass+1)); }
-bad() { echo "FAIL  $*"; fail=$((fail+1)); }
+bad() { echo "${GHA:+::error::}FAIL  $(echo "$*" | tr '\n' ' ' | cut -c1-600)"; fail=$((fail+1)); }
 expect_admit() { # name, manifest
   if out=$(kubectl apply --dry-run=server -f - <<<"$2" 2>&1); then ok "$1"; echo "      $out" | head -3; else bad "$1: $out"; fi; }
 expect_deny() { # name, manifest, expected substring

@@ -7,7 +7,7 @@ ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /src
 COPY pyproject.toml ./
 COPY variantry ./variantry
-RUN python -m pip install --prefix=/install "cryptography>=41,<46" . \
+RUN python -m pip install --prefix=/install "cryptography>=44" . \
  && python -m compileall -q /install
 
 FROM python:3.12-slim-bookworm
@@ -15,7 +15,10 @@ LABEL org.opencontainers.image.source="https://github.com/S18-01/variantry" \
       org.opencontainers.image.description="Variantry: fix-to-detector synthesis, triage and admission" \
       org.opencontainers.image.licenses="NOASSERTION"
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 VARIANTRY_CACHE=/tmp/variantry-cache
-RUN groupadd --gid 10001 variantry && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin variantry
+# patch OS packages at build time: the CI vulnerability gate fails on any fixable critical
+RUN apt-get update && apt-get -y upgrade && rm -rf /var/lib/apt/lists/* \
+ && python -m pip install --no-cache-dir --upgrade pip setuptools wheel \
+ && groupadd --gid 10001 variantry && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin variantry
 COPY --from=build /install /usr/local
 WORKDIR /app
 COPY --chown=10001:10001 results ./results
