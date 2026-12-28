@@ -134,6 +134,16 @@ def main(argv=None):
         "host": f"{os.cpu_count()} CPU, Python {sys.version.split()[0]}, ThreadingHTTPServer",
     }
     print(json.dumps(out, indent=1))
+    if os.environ.get("GITHUB_ACTIONS"):
+        for k, v in out["slo"].items():
+            if v["ok"] is False:
+                print(f"::error::SLO missed: {k} measured {v['measured']} < target {v['target']} over {v['events']} events")
+        for k, v in out["safety"].items():
+            if not v:
+                print(f"::error::safety check failed: {k}")
+        st, f = out["steady"], out["fault"]
+        print(f"::notice::load test: {st['rps']} req/s, admit p99 {st['admit_p99_ms']} ms, p99.9 {st['admit_p999_ms']} ms; "
+              f"fault: {f['enforce_misses']} enforce / {f['warn_misses']} warn deadline misses, max {f['max_latency_ms']} ms")
     if a.out:
         Path(a.out).write_text(json.dumps(out, indent=1))
     return 0 if out["passed"] else 1
