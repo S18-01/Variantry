@@ -159,6 +159,68 @@ Baseline only, no model. All of this comes from local runs; CI repeats them with
 
 **About the data.** The scanner SARIF in `examples/scanner-output/` is sample input written in each tool's format. The CI job `ingest-real` runs the real CodeQL, Semgrep and Grype on the same fleet and triages their actual output. The curated cases (Python, Go, Java) and the triage cases were written for this benchmark. They are modelled on public vulnerability classes, and no code is copied from the affected projects. Separately, a CI job mines **real fix commits from the GitHub Advisory Database** and reports the gate pass rate and cross-project, same-CWE recall on them.
 
+## Production engineering
+
+The parts that keep it correct when machines fail, fast enough to sit in every deploy, and safe to run.
+
+**Distributed scanning** (`variantry/dist.py`). A durable job queue with leases, heartbeats and
+**fencing tokens**: a worker that dies loses its lease and the job is picked up again; a worker
+that was frozen and wakes up late can't overwrite the newer result. Content-addressed jobs make
+re-submits free; pull-request scans have their own lane ahead of backfill; failing jobs back off and
+dead-letter, and crash loops are parked instead of retried forever. The chaos test
+(`tools/chaos_scan.py`) scans real code (CPython stdlib + packages) while it SIGKILLs a worker every
+0.6 s, freezes one past its lease and injects a PR job behind the backlog:
+
+| 3 seeds, 1,645 files each | Result |
+|---|---|
+| Workers killed mid-scan | **60**, all leases recovered (56) |
+| Findings vs a single-process scan | **identical** in every run |
+| Jobs committed | each **exactly once** (189 jobs, 0 dead letters) |
+| Zombie writes | **rejected** by the fence in every run |
+| PR job wait behind the backlog | 8–45 ms |
+
+**SLOs** (`slo/slo.json` → `deploy/`). One spec generates the Prometheus recording rules,
+multi-window multi-burn-rate alerts (page at 14.4x/1h+5m and 6x/6h+30m, ticket at 1x/3d+6h), a
+Grafana dashboard and the CI gate. Admission has a hard deadline: enforced namespaces **fail closed**,
+warn/audit fail open, and timeouts are never cached. The load test (`tools/loadtest.py`) found two
+real bugs before they shipped:
+
+| | Before | After |
+|---|---|---|
+| Throughput (16 clients, 2 CPU) | 361 req/s | **2,490 req/s** |
+| Admission p99 / p99.9 | 48.58 / 50.59 ms | **17.13 / 22.01 ms** |
+| Admission SLO (99.9% < 50 ms) | missed | **met** |
+
+1. Nagle + delayed ACK added ~40 ms to every keep-alive response (fixed with `TCP_NODELAY`).
+2. The decision cache stored warn-mode results, so an *enforced* deploy with a wrong digest could be
+   allowed from cache. Fixed by caching only the raw policy result; regression test in `tests/test_slo.py`.
+
+Under fault injection (backend 2x slower than the deadline), every enforced request failed closed and
+every warn request failed open. Once more than 32 decisions are in flight, new ones are **shed**: answered
+at once by the failure policy instead of queueing behind a slow backend (7,865 of 11,391 requests
+in the test). 99% of requests answered within 205 ms of a 200 ms deadline;
+the worst case was 215 ms.
+
+**Dynamic confirmation** (`variantry/dynamic.py`). Starts the app in a sandbox (temp copy,
+127.0.0.1, scrubbed env, GET only), seeds two users and replays every authenticated route with an
+object id as the wrong user. On the sample apps it produced one of each outcome: a true positive, a
+static **false positive** it refuted (the ownership check lives in a helper) and a static **false
+negative** it caught (a column named `owner` fooled the heuristic). Trade-offs, measured:
+[docs/STATIC_VS_DYNAMIC.md](docs/STATIC_VS_DYNAMIC.md).
+
+**Threat model** ([docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)). STRIDE over Variantry's own
+pipeline: 21 threats, each with its control and the test that proves it; a test fails if a cited
+test disappears. Two are marked residual, with the reason.
+
+**Runs on Kubernetes** (`Dockerfile`, `charts/variantry`). Non-root, read-only root filesystem,
+dropped capabilities; HPA, PDB, NetworkPolicies, probes, topology spread. Variantry also runs as a
+**validating admission webhook** (AdmissionReview v1 over TLS). CI deploys it on a kind cluster and
+checks: attested digest admitted; wrong digest, tag-only, unlabeled and policy-denied workloads
+rejected; warn mode admits with warnings; and with Variantry scaled to zero, enforced namespaces
+admit **nothing** (`failurePolicy: Fail`). A worker SIGKILLed inside the pod is restarted and the scan
+completes. The image gets an SBOM and a vulnerability gate (0 fixable critical or high findings).
+Runbook: [docs/RUNBOOK.md](docs/RUNBOOK.md).
+
 ## Run it
 
 ```bash

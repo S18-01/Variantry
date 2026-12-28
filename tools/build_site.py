@@ -121,6 +121,9 @@ data["realbench"] = {"metrics": rb["metrics"], "caught": rb["caught"][:12],
                                            "rules": [x for x in r["rules"] if x["tier"] == "general"][:2]}
                                           for r in rb["rows"] if any(x["tier"] == "general" for x in r["rules"])][:40]} if rb else None
 data["scale_oss"] = j(R / "scale-oss.json") if (R / "scale-oss.json").exists() else None
+data["prod"] = {"chaos": j(R / "dist-chaos.json") if (R / "dist-chaos.json").exists() else None,
+                "load": j(R / "slo-load.json") if (R / "slo-load.json").exists() else None,
+                "dyn": j(R / "dynamic.json") if (R / "dynamic.json").exists() else None}
 
 src = (ROOT / "site" / "index.src.html").read_text().replace("/*GLX*/", (ROOT / "site" / "glx.js").read_text())
 out = src.replace("/*DATA*/null", json.dumps(data, separators=(",", ":")).replace("</", "<\\/"))

@@ -339,6 +339,26 @@ body.deep .deep-s{padding-top:40px}
 #impact,#solves,body.deep .deep-s.cur{background:linear-gradient(180deg,rgba(155,123,255,.035),rgba(155,123,255,.015))}
 #impact,#incident,#solves,#next,#author{position:relative}
 #impact::before,#incident::before,#solves::before,#next::before{content:"";position:absolute;top:0;left:50%;transform:translateX(-50%);width:min(900px,80%);height:1px;background:linear-gradient(90deg,transparent,rgba(155,123,255,.55),rgba(255,200,87,.45),transparent)}
+
+/* production tab */
+.prodgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:8px 0 26px}
+.prodgrid div{border:1px solid var(--line2);border-radius:16px;padding:16px;background:rgba(61,255,168,.03)}
+.prodgrid b{display:block;font-size:30px;line-height:1.05;color:var(--gr)}.prodgrid span{color:var(--mut);font-size:13.5px}
+.ph{font-size:21px;margin:34px 0 8px}.pd{color:var(--mut);max-width:820px;font-size:15.5px;margin-bottom:14px}.pd b{color:var(--txt)}
+.ptable{border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.ptable .prw{display:grid;grid-template-columns:1.4fr 1fr;gap:12px;padding:11px 16px;border-top:1px solid var(--line);font-size:14.5px}
+.ptable .prw:first-child{border-top:0}.ptable .prw>span:last-child{color:var(--txt);font-weight:600}
+.ptable.dyn .prw{grid-template-columns:1.6fr .9fr .9fr 1.2fr}.ptable .h{color:var(--mut);font-size:12.5px;text-transform:uppercase;letter-spacing:.06em}
+.ptag{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12.5px;font-weight:600;white-space:nowrap}
+.ptag.g{background:rgba(61,255,168,.12);color:var(--gr)}.ptag.r{background:rgba(255,77,109,.12);color:var(--rd)}.ptag.a{background:rgba(255,200,87,.12);color:var(--au)}
+.beforeafter{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.beforeafter>div{border:1px solid var(--line);border-radius:14px;padding:14px 16px}.beforeafter .k{color:var(--mut);font-size:13px}
+.beforeafter .v{display:flex;align-items:baseline;gap:10px;margin-top:6px}.beforeafter s{color:var(--rd);font-size:15px}.beforeafter b{font-size:24px;color:var(--gr)}
+.bugs{margin:14px 0 0 18px;color:var(--mut);font-size:14.5px;display:grid;gap:6px}.bugs b{color:var(--txt)}
+.checks{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.checks div{border:1px solid var(--line);border-radius:12px;padding:12px 14px;font-size:14px;color:var(--mut)}
+.checks b{display:inline-block;width:22px;color:var(--au)}
+@media(max-width:900px){.prodgrid{grid-template-columns:1fr 1fr}.beforeafter,.checks{grid-template-columns:1fr}.ptable.dyn .prw{grid-template-columns:1fr 1fr}.ptable.dyn .h{display:none}}
 </style>
 </head>
 <body>
@@ -348,7 +368,7 @@ body.deep .deep-s{padding-top:40px}
 <div id="tour" aria-live="polite"><div class="tt"></div><div class="tp"><i></i></div><button id="tourx">Stop tour ✕</button></div>
 <div id="prog"><i></i></div>
 <div id="deephead"><div class="wrap"><div class="eyebrow">Deep dive for engineers</div><h1 class="dh">How Variantry works, <em>in detail.</em></h1><p class="dsub">Architecture, AI evaluation, benchmarks, scale and the fleet controls. One topic at a time; every number is reproducible from the repo.</p></div></div>
-<div id="dtabs"><div class="wrap"><div class="dtl" role="tablist"><a href="#system">System</a><a href="#ai">AI agents</a><a href="#console">Fix → rule</a><a href="#real">Real-world</a><a href="#scale">Scale</a><a href="#triage">Triage</a><a href="#fleet">Fleet</a><a href="#exposure">Exposure</a><a href="#ask">Ask</a><a href="#proof">Proof</a><a href="#limits">Limits</a><a href="#run">Run it</a><a href="#glossary">Glossary</a></div></div></div>
+<div id="dtabs"><div class="wrap"><div class="dtl" role="tablist"><a href="#system">System</a><a href="#ai">AI agents</a><a href="#console">Fix → rule</a><a href="#real">Real-world</a><a href="#scale">Scale</a><a href="#triage">Triage</a><a href="#fleet">Fleet</a><a href="#exposure">Exposure</a><a href="#ask">Ask</a><a href="#proof">Proof</a><a href="#production">Production</a><a href="#limits">Limits</a><a href="#run">Run it</a><a href="#glossary">Glossary</a></div></div></div>
 <header class="hero">
 <canvas id="hero3d" aria-hidden="true"></canvas>
 <div id="herocap" aria-hidden="true"><div class="hcs"><span data-s="0"><i>1</i>A security fix lands in one file</span><span data-s="1"><i>2</i>AI turns it into a rule, checks prove it</span><span data-s="2"><i>3</i>A scan sweeps all company code</span><span data-s="3"><i>4</i>Every copy is found and blocked</span></div><div class="cnt"></div></div>
@@ -553,6 +573,33 @@ body.deep .deep-s{padding-top:40px}
 <p class="note reveal" id="proofnote"></p>
 </div></section>
 
+<section id="production" class="deep-s"><div class="wrap">
+<div class="eyebrow reveal">Production engineering</div>
+<h2 class="reveal">Correct when machines fail. <em>Fast enough to sit in every deploy.</em></h2>
+<p class="short reveal"><b>In short:</b> scanning runs on many workers and stays exactly right when they crash; admission has SLOs, a deadline and a fail-closed policy; dynamic tests settle what static analysis guesses; and the whole thing deploys to Kubernetes as a real admission webhook, tested on a live cluster in CI.</p>
+<div class="prodgrid reveal" id="prodkpi"></div>
+<h3 class="ph reveal">1 · Distributed scanning under chaos</h3>
+<p class="pd reveal">Workers lease jobs and renew the lease with heartbeats. A worker that dies loses its lease and the job is picked up again. Each lease carries a <b>fencing token</b>, so a worker that froze and wakes up late can't overwrite the newer result. The chaos test scans real code (CPython's standard library and packages) while it kills a worker every 0.6 s, freezes one past its lease and adds a pull-request job behind the backlog.</p>
+<div class="ptable reveal" id="prodchaos"></div>
+<h3 class="ph reveal">2 · SLOs, and the two bugs the load test caught</h3>
+<p class="pd reveal">One spec (<code>slo/slo.json</code>) generates the Prometheus rules, multi-window burn-rate alerts, a Grafana dashboard and the CI gate. Admission must answer 99.9% of requests in under 50 ms. If the backend is slow, enforced namespaces <b>fail closed</b> and warn-mode ones fail open; timeouts are never cached.</p>
+<div class="beforeafter reveal" id="prodslo"></div>
+<ul class="bugs reveal" id="prodbugs"></ul>
+<h3 class="ph reveal">3 · Dynamic confirmation: static guesses, runtime decides</h3>
+<p class="pd reveal">The harness starts the app in a sandbox (temp copy, localhost only, GET requests only), seeds two users, and asks for each user's objects as the other user. It tests every authenticated route with an object id, so it catches what static analysis missed as well as its false alarms.</p>
+<div class="ptable reveal" id="proddyn"></div>
+<h3 class="ph reveal">4 · Runs on Kubernetes as an admission webhook</h3>
+<p class="pd reveal">Hardened image (non-root, read-only filesystem, no capabilities), Helm chart with autoscaling, disruption budget and network policies, and Variantry as a validating webhook over TLS. CI creates a kind cluster on every push and checks:</p>
+<div class="checks reveal">
+ <div><b>✓</b> Attested image digest: admitted</div><div><b>✗</b> Wrong digest: denied</div><div><b>✗</b> Tag instead of digest: denied</div>
+ <div><b>✗</b> Service with open exploitable issues: denied</div><div><b>✗</b> No service label: denied</div><div><b>!</b> Warn mode: admitted with a warning</div>
+ <div><b>✗</b> Variantry scaled to zero: enforced namespaces admit nothing</div><div><b>↻</b> Worker killed inside the pod: restarted, scan completes</div><div><b>◎</b> Image SBOM + vulnerability gate: 0 fixable critical or high</div>
+</div>
+<h3 class="ph reveal">5 · Threat model that can't go stale</h3>
+<p class="pd reveal">A STRIDE threat model of Variantry itself: prompt injection, tampered rule packs, swapped dependencies, cache replay, zombie workers, poison jobs and 15 more. Each of the 21 threats names its control and the test that proves it, and a test fails the build if any cited test is renamed or deleted. Two are marked residual, with the reason (the signing identity depends on Sigstore; the API needs an auth proxy in production).</p>
+<p class="pd reveal"><a class="vio" href="https://github.com/S18-01/variantry/blob/main/docs/THREAT_MODEL.md">Threat model</a> · <a class="vio" href="https://github.com/S18-01/variantry/blob/main/docs/RUNBOOK.md">Runbook</a> · <a class="vio" href="https://github.com/S18-01/variantry/blob/main/docs/STATIC_VS_DYNAMIC.md">Static vs dynamic</a></p>
+</div></section>
+
 <section id="limits" class="deep-s"><div class="wrap">
 <div class="eyebrow reveal">Honest limits &amp; what's next</div>
 <h2 class="reveal">What it doesn't do yet. <em>And what comes next.</em></h2>
@@ -561,7 +608,7 @@ body.deep .deep-s{padding-top:40px}
  <div><b>Logic-bug rules are Python only.</b> Missing-guard rules (for example a missing permission check) work for Python today. Next: Go and Java.</div>
  <div><b>The 8-service fleet is a sample.</b> Fleet, triage and exposure numbers come from it; scale numbers come from 8 real open-source codebases.</div>
  <div><b>Reachability needs named functions.</b> When an advisory doesn't name the vulnerable function, Variantry says "in the build, unproven" instead of guessing.</div>
- <div><b>Not run in production yet.</b> Next: a GitHub App rollout across an org, with the same signed rule packs and admission policies.</div>
+ <div><b>Not run in a real organisation yet.</b> It deploys to Kubernetes and passes chaos, SLO and live-cluster tests in CI, but it hasn't carried real traffic. The queue is single-node SQLite; across hosts it needs the Postgres backend. Next: a GitHub App rollout across an org.</div>
 </div>
 </div></section>
 
@@ -891,6 +938,28 @@ tools/regenerate.sh                                     <span class="c"># every 
 $("#copy").onclick=()=>{navigator.clipboard&&navigator.clipboard.writeText($("#cmds").innerText);$("#copy").textContent="copied"};
 
 
+
+/* ---------- production tab ---------- */
+if(D.prod&&D.prod.chaos&&$("#prodkpi")){
+  const C=D.prod.chaos,L=D.prod.load,Y=D.prod.dyn,T=C.totals,R0=C.runs;
+  $("#prodkpi").innerHTML=[[T.workers_killed,"workers killed mid-scan; results still identical"],[T.stale_writes_rejected+"/"+R0.length,"zombie writes rejected by fencing"],
+    [L?L.steady.admit_p99_ms+" ms":"–","admission p99 under load (SLO: 99.9% < 50 ms)"],[Y?Y.totals.false_positive+Y.totals.false_negative:"–","static mistakes settled by runtime tests"]]
+    .map(([b,s])=>`<div><b>${b}</b><span>${s}</span></div>`).join("");
+  const mn=Math.min(...R0.map(r=>r.pr_wait_s))*1000,mx=Math.max(...R0.map(r=>r.pr_wait_s))*1000;
+  $("#prodchaos").innerHTML=[["Runs (different random seeds)",R0.length+" × "+R0[0].corpus_files.toLocaleString()+" real files"],["Workers SIGKILLed mid-scan",T.workers_killed],
+    ["Expired leases recovered",T.leases_recovered],["Findings vs a single-process scan",R0.every(r=>r.checks.findings_identical_to_single_process)?"identical in every run":"differ"],
+    ["Jobs committed exactly once",R0.every(r=>r.checks.every_job_committed_exactly_once)?T.jobs+" of "+T.jobs:"no"],["Dead letters","0"],
+    ["Zombie writes rejected",T.stale_writes_rejected+" of "+R0.length],["PR job wait behind the backlog",`${mn.toFixed(0)}–${mx.toFixed(0)} ms`]]
+    .map(([a,b])=>`<div class="prw"><span>${a}</span><span>${b}</span></div>`).join("");
+  if(L){const B=L.before_fix,S=L.steady;
+    $("#prodslo").innerHTML=[["Throughput (16 clients, 2 CPUs)",Math.round(B.rps)+" req/s",Math.round(S.rps).toLocaleString()+" req/s"],["Admission p99",B.admit_p99_ms+" ms",S.admit_p99_ms+" ms"],["Admission SLO","missed","met"]]
+      .map(([k,a,b])=>`<div><span class="k">${k}</span><div class="v"><s>${a}</s><b>${b}</b></div></div>`).join("");
+    $("#prodbugs").innerHTML=`<li><b>Nagle + delayed ACK</b> added ~40 ms to every keep-alive response. Fixed with TCP_NODELAY.</li><li><b>Cache replay:</b> warn-mode results were cached, so an enforced deploy with a wrong digest could be allowed from cache. Fixed by caching only the raw policy result, with a regression test.</li><li><b>Fault injection:</b> with the backend 2× slower than the ${L.fault.deadline_ms} ms deadline, every enforced request failed closed. Past 32 decisions in flight, new ones are shed (answered at once by policy) instead of queueing. 99% answered within ${Math.round(L.fault.p99_latency_ms)} ms; worst case ${Math.round(L.fault.max_latency_ms)} ms.</li>`}
+  if(Y){const lab={true_positive:["static right","g"],true_negative:["static right","g"],false_positive:["static false alarm","a"],false_negative:["static missed it","r"]};
+    const rows=Y.runs.flatMap(r=>r.results.map(x=>({...x,app:r.app.split("/").pop()})));
+    $("#proddyn").className="ptable dyn reveal in";
+    $("#proddyn").innerHTML=`<div class="prw h"><span>Route</span><span>Static</span><span>Runtime</span><span>Outcome</span></div>`+rows.map(x=>`<div class="prw"><span><code>${esc(x.app)} ${esc(x.route.replace(/<int:(\w+)>/,"{$1}"))}</code></span><span>${x.static}</span><span><span class="ptag ${x.verdict==="confirmed"?"r":"g"}">${x.verdict==="confirmed"?"exploitable":"safe"}</span></span><span><span class="ptag ${lab[x.agreement][1]}">${lab[x.agreement][0]}</span></span></div>`).join("")}
+}
 /* ---------- progress bar, main/deep routing ---------- */
 {
   const bar=$("#prog i");const pr=()=>{const h=document.documentElement.scrollHeight-innerHeight;bar.style.width=(h>0?scrollY/h*100:0)+"%"};addEventListener("scroll",pr,{passive:true});pr();
