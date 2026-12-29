@@ -289,3 +289,7 @@ python -m variantry admit att.json --pub dev.pub --subject-dir examples/fleet/ch
 - **Python build tracing** sees what the build or smoke run loads. A package imported lazily inside a function is not loaded and is reported as "presence not ruled out", never as absent; only "never imported in the source and never loaded" counts as `component_not_present`.
 - **Java builds here** can't reach Maven Central, so ledger-java's traced build only completes in CI (`build-provenance` job).
 - **Real advisories** mostly lack vulnerable-symbol data, so their reachability is not proven either way.
+
+## Write-ups
+
+- [A load test found two bugs in my admission controller (and one in its webhook)](docs/writeups/load-test-found-two-bugs.md)
