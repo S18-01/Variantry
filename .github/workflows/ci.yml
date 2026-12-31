@@ -602,8 +602,10 @@ jobs:
       - uses: azure/setup-helm@v4
       - name: Lint and schema-check the Helm chart
         run: |
-          helm lint charts/variantry --set webhook.enabled=true --set webhook.caBundle=Zm9v
-          helm template t charts/variantry --set webhook.enabled=true --set webhook.caBundle=Zm9v --set prometheusRule.enabled=true > rendered.yaml
+          helm lint charts/variantry --set webhook.enabled=true --set webhook.caBundle=Zm9v --set auth.existingSecret=variantry-auth
+          helm template t charts/variantry --set webhook.enabled=true --set webhook.caBundle=Zm9v --set prometheusRule.enabled=true --set auth.existingSecret=variantry-auth --set workers.postgres.existingSecret=variantry-queue > rendered.yaml
+          # the chart must refuse to render the API without an auth policy (threat T21)
+          if helm template t charts/variantry > /dev/null 2>&1; then echo "::error::chart rendered the API without auth"; exit 1; fi
           curl -sSfL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz kubeconform
           ./kubeconform -strict -summary -ignore-missing-schemas rendered.yaml
       - name: Check the alert rules with promtool
