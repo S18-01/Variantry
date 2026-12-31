@@ -53,8 +53,10 @@ quietly drift from the code. Rows marked **residual** have no automated test and
 
 ## What would change the model
 
-- Moving the queue from SQLite to Postgres across hosts: fencing still holds, but the
-  database becomes the trust anchor for job state; it must not be writable by workers'
-  scanned code (it isn't today: workers parse code, never execute it).
+- The Postgres queue backend (now implemented, chaos-tested on both backends): fencing
+  still holds, but the database becomes the trust anchor for job state; it must not be
+  writable by workers' scanned code (it isn't: workers parse code, never execute it), and
+  its URL is read from a Secret through an environment variable, not the process list.
+  A worker frozen inside a transaction is ended by `idle_in_transaction_session_timeout`.
 - Running dynamic confirmation on real services: needs per-service test identities and a
   separate network segment, and stays GET-only.

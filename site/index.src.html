@@ -608,7 +608,7 @@ body.deep .deep-s{padding-top:40px}
  <div><b>Logic-bug rules are Python only.</b> Missing-guard rules (for example a missing permission check) work for Python today. Next: Go and Java.</div>
  <div><b>The 8-service fleet is a sample.</b> Fleet, triage and exposure numbers come from it; scale numbers come from 8 real open-source codebases.</div>
  <div><b>Reachability needs named functions.</b> When an advisory doesn't name the vulnerable function, Variantry says "in the build, unproven" instead of guessing.</div>
- <div><b>Not run in a real organisation yet.</b> It deploys to Kubernetes and passes chaos, SLO and live-cluster tests in CI, but it hasn't carried real traffic. The queue is single-node SQLite; across hosts it needs the Postgres backend. Next: a GitHub App rollout across an org.</div>
+ <div><b>Not run in a real organisation yet.</b> It deploys to Kubernetes and passes chaos, SLO and live-cluster tests in CI, but it hasn't carried real traffic. The queue runs on SQLite for one node or Postgres across hosts; both pass the same chaos test. Next: a GitHub App rollout across an org.</div>
 </div>
 </div></section>
 

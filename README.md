@@ -201,6 +201,29 @@ at once by the failure policy instead of queueing behind a slow backend (7,865 o
 in the test). 99% of requests answered within 205 ms of a 200 ms deadline;
 the worst case was 215 ms.
 
+**Two queue backends, one chaos test.** `--db q.db` (SQLite, one host) or `--db postgresql://...`
+(many hosts: workers pick jobs with `FOR UPDATE SKIP LOCKED`, completion locks the job row so the
+fence check and its write are atomic, and a worker frozen inside a transaction is ended by the
+server's `idle_in_transaction_session_timeout`). The queue tests and the chaos test run on both in CI.
+Locally on Postgres 16, 3 seeds: 70 workers killed on an idle machine and 156 with the CPU overloaded,
+findings identical every time, every job committed exactly once, every zombie write rejected
+(`results/dist-chaos-postgres.json`). Under that overload, one SQLite run dead-lettered 8 jobs
+because its short leases kept expiring; Postgres passed all three.
+
+**Inter-procedural taint** (`variantry/detector.py`). A private helper's parameters carry taint
+only if some call site passes outside data, and a local function that returns `request`, `environ`
+or `input()` data is itself a source. On a cross-function benchmark written before the analysis
+(`bench/interproc/`): **10/14 → 14/14** (3 false alarms on helpers only called with constants and
+1 missed flow through a return value, all fixed). On 6,000 real third-party Python files, taint-rule
+hits went from 1,061 to 1,024, with **0 added**; sampled removals were helpers only ever called with
+internal values. It runs only when a taint rule meets a candidate call, so scan speed is unchanged.
+
+**Authenticated assurance API** (`variantry/auth.py`, threat T21). mTLS client certificates or
+OIDC bearer tokens (RS256/ES256 only; issuer, audience and expiry enforced), roles with per-team
+service scoping (a team reads its own findings, security reads all), and the server refuses to
+listen on a non-loopback address without an auth policy. The kind e2e test checks it in a real
+cluster: no credentials → 401, own team → 200, another team → 403, security → 200, expired token → 401.
+
 **Dynamic confirmation** (`variantry/dynamic.py`). Starts the app in a sandbox (temp copy,
 127.0.0.1, scrubbed env, GET only), seeds two users and replays every authenticated route with an
 object id as the wrong user. On the sample apps it produced one of each outcome: a true positive, a
@@ -225,7 +248,7 @@ Runbook: [docs/RUNBOOK.md](docs/RUNBOOK.md).
 
 ```bash
 pip install cryptography pytest          # Go 1.22+ and JDK 17+ for Go/Java
-python -m pytest -q                      # 147 tests
+python -m pytest -q                      # 170 tests with VARIANTRY_TEST_PG set (queue tests also run on Postgres), 162 without
 tools/regenerate.sh dev.key dev.pub      # rebuild every result and the site
 
 python -m variantry derive bench/cases/java-xxe.json            # fix → gated detectors
@@ -281,7 +304,7 @@ python -m variantry admit att.json --pub dev.pub --subject-dir examples/fleet/ch
 
 ## Limits, stated plainly
 
-- **Taint** is intra-procedural and flow-insensitive. **Reachability** is static in all three languages. Go and Java entry points come from `main`, router and handler registration, and framework annotations; libraries fall back to their public API. Reflection makes the answer "unknown", never "safe".
+- **Taint** is inter-procedural within a module (private functions take taint only from their call sites; local functions that return outside data are sources) and flow-insensitive; it does not follow calls across modules. **Reachability** is static in all three languages. Go and Java entry points come from `main`, router and handler registration, and framework annotations; libraries fall back to their public API. Reflection makes the answer "unknown", never "safe".
 - **Fix-forward** only replays edits the original fix contains. Anything else is left to a model or a person, and must pass the same verification.
 - **CodeQL mapping:** keyword conditions on Go calls have no CodeQL equivalent, and the generated query says so rather than approximating.
 - **Noise budget:** a fixed number per rule, chosen once and reported. It was not tuned per case. On real data a second filter is learned from training-period fixed code only. Missing-guard rules need a full parse of every file that calls the sink, so they are checked on a fixed 1-in-20 corpus sample with the budget scaled to match.
@@ -289,6 +312,7 @@ python -m variantry admit att.json --pub dev.pub --subject-dir examples/fleet/ch
 - **Python build tracing** sees what the build or smoke run loads. A package imported lazily inside a function is not loaded and is reported as "presence not ruled out", never as absent; only "never imported in the source and never loaded" counts as `component_not_present`.
 - **Java builds here** can't reach Maven Central, so ledger-java's traced build only completes in CI (`build-provenance` job).
 - **Real advisories** mostly lack vulnerable-symbol data, so their reachability is not proven either way.
+- **The SLO gate runs on shared CI runners.** The slowest 0.1% of requests can cross 50 ms on a noisy runner: one run measured 99.876% against the 99.9% target with an unchanged server (p99 8 ms), while the run before passed at 99.99% and a local side-by-side showed no regression. A dedicated runner would make the gate stricter and less noisy.
 
 ## Write-ups
 
