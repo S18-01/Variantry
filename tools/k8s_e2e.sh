@@ -80,12 +80,13 @@ expect_deny  "with Variantry down, enforced namespaces admit nothing (failurePol
 kubectl -n "$NS" scale deploy/variantry-api --replicas=2
 kubectl -n "$NS" rollout status deploy/variantry-api --timeout=120s
 # "rolled out" can come before the Service endpoints are reachable: wait until the webhook answers
+m=$(deploy search "$APPS" search-api "registry.example/search-api@sha256:$DIGEST")
 for i in $(seq 1 30); do
-  out=$(deploy search "$APPS" search-api "registry.example/search-api@sha256:$DIGEST")
-  grep -q "failed calling webhook" <<<"$out" || break
+  r=$(kubectl apply --dry-run=server -f - <<<"$m" 2>&1 || true)
+  grep -q "failed calling webhook" <<<"$r" || break
   sleep 2
 done
-expect_admit "back up: the attested build is admitted again" "$out"
+expect_admit "back up: the attested build is admitted again" "$m"
 
 echo "--- metrics"
 kubectl -n "$NS" port-forward svc/variantry 18080:80 >/dev/null 2>&1 & PF=$!
