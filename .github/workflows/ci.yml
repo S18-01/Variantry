@@ -14,6 +14,14 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_PASSWORD: ci }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 2s --health-retries 20
+    env:
+      VARIANTRY_TEST_PG: postgresql://postgres:ci@127.0.0.1:5432/postgres   # queue tests run on SQLite and Postgres
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -22,8 +30,12 @@ jobs:
         with: { go-version: "1.22", cache: false }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "21" }
-      - run: pip install pytest cryptography pyyaml flask
+      - run: pip install pytest cryptography pyyaml flask "psycopg[binary]"
       - run: python -m pytest -q
+      - name: Inter-procedural taint benchmark (every case must be right)
+        run: |
+          python -m variantry.interbench | tee interbench.txt
+          python -c "import sys; from variantry.interbench import run; r=run(); sys.exit(r['correct'] != r['cases'])"
       - name: Admission policy tests (OPA)
         run: |
           curl -sSfL -o /usr/local/bin/opa https://openpolicyagent.org/downloads/latest/opa_linux_amd64_static
@@ -65,7 +77,7 @@ jobs:
   eval:
     needs: [test, corpus]
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 340   # a 7B model on a CPU runner is slow
     strategy:
       fail-fast: false
       matrix:
@@ -74,6 +86,7 @@ jobs:
           - { name: qwen2.5-coder-1.5b, model: "qwen2.5-coder:1.5b" }
           - { name: qwen2.5-coder-3b, model: "qwen2.5-coder:3b" }
           - { name: llama3.2-3b, model: "llama3.2:3b" }
+          - { name: qwen2.5-coder-7b, model: "qwen2.5-coder:7b" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -312,6 +325,47 @@ jobs:
             results/exposure-sweep.json
             bench/real-mined/_mined.json
 
+  eval-7b-real-fixes:
+    # Real advisories published after the model was released (Sept 2024): it cannot have memorised the fixes.
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -e .
+      - name: Mine the same seeded sample of real fix commits
+        run: |
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/github/advisory-database adb
+          (cd adb && git sparse-checkout set advisories/github-reviewed)
+          python tools/mine_fixes_git.py --adb adb --per-eco 400 --seed 7 --out bench/real-mined
+      - name: Start Ollama and pull qwen2.5-coder:7b
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          (ollama serve > ollama.log 2>&1 &)
+          for i in $(seq 1 30); do curl -sf http://localhost:11434/api/tags && break; sleep 2; done
+          ollama pull qwen2.5-coder:7b
+      - name: Same slice, baseline vs model (Python, published after 2025-01-01)
+        env:
+          VARIANTRY_LLM_URL: http://localhost:11434/v1
+          VARIANTRY_LLM_MODEL: qwen2.5-coder:7b
+        run: |
+          mkdir -p out
+          python -m variantry.realbench --dir bench/real-mined --lang python --published-after 2025-01-01 --limit 80 --out out/realbench-post2025-baseline.json
+          python -m variantry.realbench --dir bench/real-mined --lang python --published-after 2025-01-01 --limit 80 --model --out out/realbench-post2025-qwen2.5-coder-7b.json
+          python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json
+          b = json.load(open("out/realbench-post2025-baseline.json"))["metrics"]
+          m = json.load(open("out/realbench-post2025-qwen2.5-coder-7b.json"))["metrics"]
+          print("| Post-2025 Python advisories | Baseline | qwen2.5-coder 7B |\n|---|---|---|")
+          for k, label in (("advisories_with_rule", "advisories with a gated rule"), ("advisories_with_general_rule", "with a general rule")):
+              print(f"| {label} | {b['all'][k]} | {m['all'][k]} |")
+          PY
+      - uses: actions/upload-artifact@v4
+        with: { name: eval-7b-real-fixes, path: out/ }
+
   report:
     needs: eval
     runs-on: ubuntu-latest
@@ -511,15 +565,24 @@ jobs:
 
   slo-and-chaos:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_PASSWORD: ci }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 2s --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-      - run: pip install cryptography pyyaml
+      - run: pip install cryptography pyyaml "psycopg[binary]"
       - name: Distributed scan survives killed and frozen workers (3 seeds, real CPython stdlib)
         run: |
           mkdir -p ci-chaos
           for s in 7 8 9; do python tools/chaos_scan.py --roots "$(python -c 'import sysconfig;print(sysconfig.get_paths()["stdlib"])')" --limit 1500 --workers 4 --seed $s --out ci-chaos/chaos-$s.json; done
+      - name: Same chaos test on the Postgres backend (FOR UPDATE SKIP LOCKED, 3 seeds)
+        run: |
+          for s in 7 8 9; do python tools/chaos_scan.py --roots "$(python -c 'import sysconfig;print(sysconfig.get_paths()["stdlib"])')" --limit 1500 --workers 4 --seed $s --pg postgresql://postgres:ci@127.0.0.1:5432/postgres --out ci-chaos/chaos-pg-$s.json; done
       - name: Load test the API against its SLOs, with fault injection
         run: |
           python tools/loadtest.py --seconds 20 --clients 16 --out ci-chaos/slo-load.json

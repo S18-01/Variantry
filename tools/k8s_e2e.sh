@@ -46,8 +46,12 @@ openssl x509 -req -in "$tmp/tls.csr" -CA "$tmp/ca.crt" -CAkey "$tmp/ca.key" -CAc
 
 kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
 kubectl -n "$NS" create secret tls variantry-webhook-tls --cert "$tmp/tls.crt" --key "$tmp/tls.key" --dry-run=client -o yaml | kubectl apply -f -
+python3 tools/auth_testkit.py init "$tmp/auth"
+kubectl -n "$NS" create secret generic variantry-auth --from-file=policy.json="$tmp/auth/policy.json" \
+  --from-file=jwks.json="$tmp/auth/jwks.json" --dry-run=client -o yaml | kubectl apply -f -
 helm upgrade --install variantry charts/variantry -n "$NS" \
   --set image.repository=variantry --set image.tag=e2e --set image.pullPolicy=Never \
+  --set auth.existingSecret=variantry-auth \
   --set webhook.enabled=true --set webhook.caBundle="$(base64 -w0 "$tmp/ca.crt")" \
   --set api.autoscaling.enabled=false --wait --timeout 240s
 kubectl -n "$NS" rollout status deploy/variantry-api --timeout=120s
@@ -82,6 +86,17 @@ kubectl -n "$NS" port-forward svc/variantry 18080:80 >/dev/null 2>&1 & PF=$!
 sleep 3
 m=$(curl -sf localhost:18080/metrics || true)
 if grep -q 'variantry_admission_decisions_total' <<<"$m"; then ok "Prometheus metrics exported (admission decisions, latency histogram)"; else bad "metrics missing"; fi
+
+echo "--- API authentication (threat T21)"
+code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+PAY=$(python3 tools/auth_testkit.py token "$tmp/auth" alice payments)
+SEC=$(python3 tools/auth_testkit.py token "$tmp/auth" sam security-eng)
+OLD=$(python3 tools/auth_testkit.py token "$tmp/auth" alice payments --ttl -3600)
+c=$(code localhost:18080/v1/services/checkout-api/findings); [ "$c" = 401 ] && ok "findings without credentials: 401" || bad "findings without credentials returned $c"
+c=$(code -H "Authorization: Bearer $PAY" localhost:18080/v1/services/checkout-api/findings); [ "$c" = 200 ] && ok "payments team reads its own service: 200" || bad "own service returned $c"
+c=$(code -H "Authorization: Bearer $PAY" localhost:18080/v1/services/catalog-api/findings); [ "$c" = 403 ] && ok "payments team reads another team's findings: 403" || bad "other team returned $c"
+c=$(code -H "Authorization: Bearer $SEC" localhost:18080/v1/services/catalog-api/findings); [ "$c" = 200 ] && ok "security role reads every service: 200" || bad "security role returned $c"
+c=$(code -H "Authorization: Bearer $OLD" localhost:18080/v1/services/checkout-api/findings); [ "$c" = 401 ] && ok "expired token: 401" || bad "expired token returned $c"
 kill $PF || true
 
 echo "--- distributed workers"

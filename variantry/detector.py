@@ -22,9 +22,12 @@ Conditions on arguments:
   args:   {"0": {"non_constant": true}}         positional arg is not a literal
           {"0": {"formatted": true}}            arg is a string built by f-string, +, % or .format
                                                 with non-literal parts (query/command construction)
-          {"0": {"tainted": true}}              arg is reached by data from outside the function:
-                                                a parameter, request.*, input(), sys.argv, os.environ
-                                                (intra-procedural, flow-insensitive)
+          {"0": {"tainted": true}}              arg is reached by outside data: request.*, input(), sys.argv,
+                                                os.environ, or a parameter whose callers are unknown.
+                                                Inter-procedural within a module: a private function's
+                                                parameters are tainted only if some local call site passes
+                                                tainted data, and a call to a local function that returns
+                                                outside data is itself a source (flow-insensitive)
           {"0": {"constant_in": [...]}}         positional arg is one of these literals
 
 Receivers are typed by the call that made them, so in
@@ -124,11 +127,13 @@ def _names_in(node) -> set[str]:
     return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
 
 
-def _has_source(node, alias) -> bool:
+def _has_source(node, alias, local_src=frozenset()) -> bool:
     for n in ast.walk(node):
         if isinstance(n, ast.Call):
             d = dotted(n.func)
             if d and qualify(d, alias) in SOURCE_CALLS:
+                return True
+            if local_src and _local_key(n) in local_src:
                 return True
         if isinstance(n, (ast.Attribute, ast.Subscript)):
             d = dotted(n.value if isinstance(n, ast.Subscript) else n)
@@ -179,8 +184,139 @@ def _module_unknowns(tree, alias):
 _BUILTINS = set(dir(__import__("builtins")))
 
 
-def _analyse(tree, alias):
-    """Per call node: receiver type for methods, and its scope's tainted names."""
+def _local_key(call: ast.Call) -> str | None:
+    """Key of a call to a function defined in this module: f:name for module functions,
+    m:name for methods called through self/cls."""
+    f = call.func
+    if isinstance(f, ast.Name):
+        return "f:" + f.id
+    if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in ("self", "cls"):
+        return "m:" + f.attr
+    return None
+
+
+def _private(name: str) -> bool:
+    return name.startswith("_") and not (name.startswith("__") and name.endswith("__"))
+
+
+def _local_functions(tree):
+    """key -> FunctionDef for module-level functions and class methods with a unique key."""
+    seen: dict[str, list] = {}
+    for st in tree.body:
+        if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            seen.setdefault("f:" + st.name, []).append((st, False))
+        elif isinstance(st, ast.ClassDef):
+            for m in st.body:
+                if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    seen.setdefault("m:" + m.name, []).append((m, True))
+    return {k: v[0] for k, v in seen.items() if len(v) == 1}
+
+
+def _params(fn, is_method):
+    a = fn.args
+    pos = [x.arg for x in a.posonlyargs + a.args]
+    if is_method and pos and pos[0] in ("self", "cls"):
+        pos = pos[1:]
+    return pos, [x.arg for x in a.kwonlyargs], a.vararg.arg if a.vararg else None, a.kwarg.arg if a.kwarg else None
+
+
+_SRC_TEXT = ("request", "input(", "argv", "environ", "getenv", "stdin")
+
+
+def _interprocedural(tree, alias, source_text: str = ""):
+    """Fixpoint over module-local calls. Returns (param seeds, local functions returning outside data).
+
+    A private function (leading underscore) whose every use is a direct call gets its
+    parameters tainted only by tainted arguments at those calls. Public, decorated, or
+    escaping functions (passed as values) have unknown callers and keep every parameter
+    tainted. Return taint is context-independent (sources only); a parameter flowing to the
+    return value is handled at each call site, because the argument names are part of the call."""
+    funcs = _local_functions(tree)
+    if not funcs:
+        return {}, frozenset(), None
+    may_have_sources = any(t in source_text for t in _SRC_TEXT) if source_text else True
+    sites: dict[str, list] = {k: [] for k in funcs}
+    escapes = set()
+    call_funcs = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call):
+            k = _local_key(n)
+            if k in sites:
+                sites[k].append(n)
+                call_funcs.add(id(n.func))
+    for n in ast.walk(tree):
+        if id(n) in call_funcs:
+            continue
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and "f:" + n.id in funcs:
+            escapes.add("f:" + n.id)
+        elif isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Load) and isinstance(n.value, ast.Name) \
+                and n.value.id in ("self", "cls") and "m:" + n.attr in funcs:
+            escapes.add("m:" + n.attr)
+    seedable = {}
+    for k, (fn, is_m) in funcs.items():
+        if _private(fn.name) and not fn.decorator_list and k not in escapes and sites[k] \
+                and not any(isinstance(a, ast.Starred) for c in sites[k] for a in c.args) \
+                and not any(kw.arg is None for c in sites[k] for kw in c.keywords):
+            seedable[k] = (fn, is_m)
+    if not seedable and not may_have_sources:
+        return {}, frozenset(), None  # nothing can change: same result as the intra-procedural analysis
+    seeds = {fn: set() for fn, _ in seedable.values()}
+    local_src: frozenset = frozenset()
+    pure = {fn: set() for fn, _ in funcs.values()}
+    src_stable = not may_have_sources
+    last = None
+    for _ in range(8):
+        new_src = set(local_src)
+        if not src_stable:
+            _, _, _, scope_pure = _analyse(tree, alias, pure, local_src, want_scopes=True)
+            for k, (fn, _m) in funcs.items():
+                s0 = scope_pure.get(fn, set())
+                for r in _returns(fn):
+                    if r.value is not None and (_names_in(r.value) & s0 or _has_source(r.value, alias, local_src)):
+                        new_src.add(k)
+                        break
+            src_stable = frozenset(new_src) == local_src
+        last = _analyse(tree, alias, seeds, frozenset(new_src))
+        if not seedable:
+            if src_stable:
+                return seeds, frozenset(new_src), last
+            local_src = frozenset(new_src)
+            continue
+        tainted_for = last[1]
+        new_seeds = {fn: set() for fn in seeds}
+        for k, (fn, is_m) in seedable.items():
+            pos, kwonly, vararg, _kw = _params(fn, is_m)
+            for c in sites[k]:
+                T = tainted_for.get(id(c), set())
+                bad = lambda e: bool(_names_in(e) & T) or _has_source(e, alias, frozenset(new_src))
+                for i, a in enumerate(c.args):
+                    if bad(a):
+                        new_seeds[fn].add(pos[i] if i < len(pos) else (vararg or "*"))
+                for kw in c.keywords:
+                    if bad(kw.value):
+                        new_seeds[fn].add(kw.arg)
+        if new_seeds == seeds and frozenset(new_src) == local_src:
+            return seeds, local_src, last
+        seeds, local_src = new_seeds, frozenset(new_src)
+    return seeds, local_src, None
+
+
+def _returns(fn):
+    out, stack = [], list(fn.body)
+    while stack:
+        n = stack.pop()
+        if isinstance(n, ast.Return):
+            out.append(n)
+        for ch in ast.iter_child_nodes(n):
+            if not isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+                stack.append(ch)
+    return out
+
+
+def _analyse(tree, alias, seeds=None, local_src=frozenset(), want_scopes=False):
+    """Per call node: receiver type for methods, and its scope's tainted names.
+    seeds: function node -> the parameters to treat as tainted (others are clean);
+    functions not in seeds keep every parameter tainted."""
     recv: dict[int, str] = {}
     tainted_for: dict[int, set] = {}
     consts_for: dict[int, dict] = {}
@@ -196,8 +332,9 @@ def _analyse(tree, alias):
             tainted |= _module_unknowns(tree, alias)
         else:
             a = scope.args
+            allowed = seeds.get(scope) if seeds is not None else None
             for arg in a.posonlyargs + a.args + a.kwonlyargs + ([a.vararg] if a.vararg else []) + ([a.kwarg] if a.kwarg else []):
-                if arg.arg not in ("self", "cls"):
+                if arg.arg not in ("self", "cls") and (allowed is None or arg.arg in allowed):
                     tainted.add(arg.arg)
         binds = []
         for n in nodes:
@@ -220,7 +357,7 @@ def _analyse(tree, alias):
                 if d:
                     types[name] = qualify(d, alias) + "()"
         bind_names = [(name, _names_in(val), val) for name, val in binds]
-        src = {name: _has_source(val, alias) for name, _, val in bind_names if name not in tainted}
+        src = {name: _has_source(val, alias, local_src) for name, _, val in bind_names if name not in tainted}
         changed = True
         while changed:  # flow-insensitive fixpoint
             changed = False
@@ -255,7 +392,9 @@ def _analyse(tree, alias):
                     recv[id(n)] = types[n.func.value.id]
                 tainted_for[id(n)] = tainted
                 consts_for[id(n)] = consts
-    return recv, tainted_for, consts_for
+    if want_scopes:
+        return recv, tainted_for, consts_for, scope_taint
+    return recv, tainted_for, consts_for, None
 
 
 def dotted(node) -> str | None:
@@ -331,7 +470,7 @@ def _formatted(a) -> bool:
     return False
 
 
-def _arg_ok(call: ast.Call, idx: int, cond: dict, alias=None, tainted=frozenset(), consts=None) -> bool:
+def _arg_ok(call: ast.Call, idx: int, cond: dict, alias=None, tainted=frozenset(), consts=None, local_src=frozenset()) -> bool:
     if idx >= len(call.args) or isinstance(call.args[idx], ast.Starred):
         return False
     op, val = next(iter(cond.items()))
@@ -340,7 +479,7 @@ def _arg_ok(call: ast.Call, idx: int, cond: dict, alias=None, tainted=frozenset(
         return _formatted(call.args[idx])
     if op == "tainted":
         a = call.args[idx]
-        return bool(_names_in(a) & tainted) or _has_source(a, alias or {})
+        return bool(_names_in(a) & tainted) or _has_source(a, alias or {}, local_src)
     if op == "non_constant":
         a = call.args[idx]
         if isinstance(a, ast.JoinedStr):  # f-string: non-constant only if it interpolates
@@ -360,6 +499,16 @@ class Parsed:
     recv: dict
     tainted: dict
     consts: dict
+    source: str = ""
+    _ip: tuple | None = None
+
+    def interproc(self):
+        """Inter-procedural taint, computed only when a taint rule meets a candidate call."""
+        if self._ip is None:
+            seeds, local_src, last = _interprocedural(self.tree, self.alias, self.source)
+            tainted = last[1] if last is not None else _analyse(self.tree, self.alias, seeds, local_src)[1]
+            self._ip = (tainted, local_src)
+        return self._ip
 
 
 def parse(source: str, filename: str = "<src>") -> Parsed | None:
@@ -370,8 +519,8 @@ def parse(source: str, filename: str = "<src>") -> Parsed | None:
     res = _Resolver()
     res.visit(tree)
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
-    recv, tainted, consts = _analyse(tree, res.alias)
-    return Parsed(tree, res.alias, source.splitlines(), calls, recv, tainted, consts)
+    recv, tainted, consts, _ = _analyse(tree, res.alias)
+    return Parsed(tree, res.alias, source.splitlines(), calls, recv, tainted, consts, source)
 
 
 def call_name(node: ast.Call, pm: "Parsed") -> str | None:
@@ -401,8 +550,13 @@ def match_parsed(det: dict, pm: Parsed, filename: str = "<src>") -> list[Match]:
         cst = pm.consts.get(id(node))
         if not all(_kw_ok(node, k, c, pm.alias, cst) for k, c in (det.get("kwargs") or {}).items()):
             continue
-        tnt = pm.tainted.get(id(node), frozenset())
-        if not all(_arg_ok(node, int(i), c, pm.alias, tnt, cst) for i, c in (det.get("args") or {}).items()):
+        args = det.get("args") or {}
+        if any("tainted" in c for c in args.values()):
+            ip_tainted, local_src = pm.interproc()
+            tnt = ip_tainted.get(id(node), frozenset())
+        else:
+            tnt, local_src = pm.tainted.get(id(node), frozenset()), frozenset()
+        if not all(_arg_ok(node, int(i), c, pm.alias, tnt, cst, local_src) for i, c in args.items()):
             continue
         if det.get("unguarded") and _guarded(node, det["unguarded"]["by"], pm):
             continue

@@ -31,19 +31,28 @@ spec:
         - name: api
           image: {{ include "variantry.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          args: ["variantry.service", "--host", "0.0.0.0", "--port", "{{ .Values.api.port }}"]
+          {{- if .Values.auth.enabled }}
+          {{- if not .Values.auth.existingSecret }}{{ fail "auth.enabled needs auth.existingSecret (a Secret with policy.json)" }}{{ end }}
+          args: ["variantry.service", "--host", "0.0.0.0", "--port", "{{ .Values.api.port }}", "--auth", "/auth/policy.json"]
+          {{- else }}
+          args: ["variantry.service", "--host", "0.0.0.0", "--port", "{{ .Values.api.port }}", "--insecure-no-auth"]
+          {{- end }}
           ports: [{ name: http, containerPort: {{ .Values.api.port }} }]
           readinessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 5, timeoutSeconds: 2 }
           livenessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 10, timeoutSeconds: 2, failureThreshold: 3 }
           resources: {{- toYaml .Values.api.resources | nindent 12 }}
           securityContext: {{- include "variantry.containerSecurity" . | nindent 12 }}
-          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            {{- if .Values.auth.enabled }}
+            - { name: auth, mountPath: /auth, readOnly: true }
+            {{- end }}
         {{- if .Values.webhook.enabled }}
         - name: webhook
           image: {{ include "variantry.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: ["variantry.service", "--host", "0.0.0.0", "--port", "{{ .Values.webhook.port }}",
-                 "--tls-cert", "/tls/tls.crt", "--tls-key", "/tls/tls.key"]
+                 "--tls-cert", "/tls/tls.crt", "--tls-key", "/tls/tls.key", "--auth", "/webhook-auth/policy.json"]
           env:
             - { name: VARIANTRY_EXEMPT_IMAGES, value: {{ .Values.webhook.exemptImages | quote }} }
           ports: [{ name: https, containerPort: {{ .Values.webhook.port }} }]
@@ -54,6 +63,7 @@ spec:
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
             - { name: tls, mountPath: /tls, readOnly: true }
+            - { name: webhook-auth, mountPath: /webhook-auth, readOnly: true }
         {{- end }}
       volumes:
         - name: tmp
@@ -61,7 +71,23 @@ spec:
         {{- if .Values.webhook.enabled }}
         - name: tls
           secret: { secretName: {{ .Values.webhook.tlsSecret }} }
+        - name: webhook-auth
+          configMap: { name: {{ .Release.Name }}-webhook-auth }
         {{- end }}
+        {{- if .Values.auth.enabled }}
+        - name: auth
+          secret: { secretName: {{ .Values.auth.existingSecret }} }
+        {{- end }}
+{{- if .Values.webhook.enabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-webhook-auth
+  labels: {{- include "variantry.labels" . | nindent 4 }}
+data:
+  policy.json: {{ dict "anonymous" .Values.webhookAuth.anonymous "roles" (dict) "bindings" (dict) | toJson | quote }}
+{{- end }}
 ---
 apiVersion: v1
 kind: Service

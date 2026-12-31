@@ -53,7 +53,7 @@ def _self_signed(tmp_path):
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
     now = datetime.datetime.now(datetime.timezone.utc)
     cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
-            .serial_number(x509.random_serial_number()).not_valid_before(now).not_valid_after(now + datetime.timedelta(days=1))
+            .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(minutes=1)).not_valid_after(now + datetime.timedelta(days=1))
             .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
             .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
             .sign(key, hashes.SHA256()))
@@ -65,14 +65,16 @@ def _self_signed(tmp_path):
 
 def test_webhook_serves_over_tls(store, tmp_path):
     key, crt = _self_signed(tmp_path)
-    srv = service.serve(store, 18443, background=True, tls_cert=str(crt), tls_key=str(key))
+    srv = service.serve(store, 0, background=True, tls_cert=str(crt), tls_key=str(key))
+    port = srv.server_address[1]
     try:
         import http.client
         ctx = ssl.create_default_context(cafile=str(crt))
-        c = http.client.HTTPSConnection("localhost", 18443, context=ctx, timeout=5)
+        c = http.client.HTTPSConnection("localhost", port, context=ctx, timeout=5)
         d = store.build("search-api")["subject_sha256"]
         # the kube-apiserver appends ?timeout=...; this once returned 404 (found by the kind e2e test)
         c.request("POST", "/v1/k8s/admit?timeout=2s", json.dumps(review("Pod", f"r/search-api@sha256:{d}", template=False)))
         assert json.loads(c.getresponse().read())["response"]["allowed"] is True
     finally:
         srv.shutdown()
+        srv.server_close()

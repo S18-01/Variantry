@@ -6,11 +6,26 @@ import pytest
 from variantry import dist
 
 
-@pytest.fixture
-def q(tmp_path, monkeypatch):
+import os
+import uuid
+
+PG = os.environ.get("VARIANTRY_TEST_PG")  # e.g. postgresql://postgres@127.0.0.1:5432/postgres
+BACKENDS = ["sqlite"] + (["postgres"] if PG else [])
+
+
+def _fresh_pg():
+    import psycopg
+    name = "vq_" + uuid.uuid4().hex[:12]
+    with psycopg.connect(PG, autocommit=True) as admin:
+        admin.execute(f"CREATE DATABASE {name}")
+    return PG.rsplit("/", 1)[0] + "/" + name
+
+
+@pytest.fixture(params=BACKENDS)
+def q(request, tmp_path, monkeypatch):
     monkeypatch.setattr(dist, "LEASE_S", 0.3)
     monkeypatch.setattr(dist, "BACKOFF_S", 0.01)
-    return dist.connect(str(tmp_path / "q.db"))
+    return dist.connect(_fresh_pg() if request.param == "postgres" else str(tmp_path / "q.db"))
 
 
 def _files(tmp_path, n, body="x = 1\n"):

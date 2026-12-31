@@ -1,0 +1,227 @@
+{
+ "backend": "postgres 16 (FOR UPDATE SKIP LOCKED)",
+ "corpus": "CPython 3.12 stdlib + system dist-packages (real code), 1,645 files",
+ "idle_machine": {
+  "runs": [
+   {
+    "backend": "postgres",
+    "corpus_files": 1645,
+    "unique_contents": 1547,
+    "jobs": 63,
+    "findings": 58,
+    "workers": 4,
+    "workers_killed": 22,
+    "replacements_started": 22,
+    "zombie_paused_s": 3.75,
+    "lease_s": 1.5,
+    "events": {
+     "lease_expired": 21,
+     "lease": 84,
+     "done": 63,
+     "stale_write_rejected": 1
+    },
+    "pr_wait_s": 0.129,
+    "pr_done_s": 0.144,
+    "backlog_jobs_still_open_when_pr_leased": 59,
+    "reference_s": 17.24,
+    "distributed_s": 18.81,
+    "checks": {
+     "findings_identical_to_single_process": true,
+     "every_job_committed_exactly_once": true,
+     "no_dead_letters": true,
+     "zombie_stale_write_rejected": true,
+     "expired_leases_recovered": true,
+     "resubmit_was_idempotent": true,
+     "pr_job_jumped_backlog": true
+    },
+    "passed": true
+   },
+   {
+    "backend": "postgres",
+    "corpus_files": 1645,
+    "unique_contents": 1547,
+    "jobs": 63,
+    "findings": 58,
+    "workers": 4,
+    "workers_killed": 24,
+    "replacements_started": 24,
+    "zombie_paused_s": 3.75,
+    "lease_s": 1.5,
+    "events": {
+     "lease_expired": 22,
+     "lease": 85,
+     "done": 63,
+     "stale_write_rejected": 1
+    },
+    "pr_wait_s": 0.088,
+    "pr_done_s": 0.101,
+    "backlog_jobs_still_open_when_pr_leased": 59,
+    "reference_s": 16.34,
+    "distributed_s": 20.02,
+    "checks": {
+     "findings_identical_to_single_process": true,
+     "every_job_committed_exactly_once": true,
+     "no_dead_letters": true,
+     "zombie_stale_write_rejected": true,
+     "expired_leases_recovered": true,
+     "resubmit_was_idempotent": true,
+     "pr_job_jumped_backlog": true
+    },
+    "passed": true
+   },
+   {
+    "backend": "postgres",
+    "corpus_files": 1645,
+    "unique_contents": 1547,
+    "jobs": 63,
+    "findings": 58,
+    "workers": 4,
+    "workers_killed": 24,
+    "replacements_started": 24,
+    "zombie_paused_s": 3.75,
+    "lease_s": 1.5,
+    "events": {
+     "lease_expired": 21,
+     "lease": 84,
+     "done": 63,
+     "stale_write_rejected": 1
+    },
+    "pr_wait_s": 0.113,
+    "pr_done_s": 0.133,
+    "backlog_jobs_still_open_when_pr_leased": 59,
+    "reference_s": 17.14,
+    "distributed_s": 20.0,
+    "checks": {
+     "findings_identical_to_single_process": true,
+     "every_job_committed_exactly_once": true,
+     "no_dead_letters": true,
+     "zombie_stale_write_rejected": true,
+     "expired_leases_recovered": true,
+     "resubmit_was_idempotent": true,
+     "pr_job_jumped_backlog": true
+    },
+    "passed": true
+   }
+  ],
+  "totals": {
+   "workers_killed": 70,
+   "jobs": 189,
+   "stale_writes_rejected": 3,
+   "leases_recovered": 64,
+   "dead_letters": 0,
+   "all_passed": true
+  }
+ },
+ "cpu_overloaded": {
+  "note": "same test while a benchmark used one of two cores (load ~3.3). In one SQLite run under the same load, 8 jobs were dead-lettered (short leases kept expiring); Postgres passed all three",
+  "runs": [
+   {
+    "backend": "postgres",
+    "corpus_files": 1645,
+    "unique_contents": 1547,
+    "jobs": 63,
+    "findings": 58,
+    "workers": 4,
+    "workers_killed": 49,
+    "replacements_started": 49,
+    "zombie_paused_s": 3.75,
+    "lease_s": 1.5,
+    "events": {
+     "lease_expired": 44,
+     "lease": 107,
+     "done": 63,
+     "stale_write_rejected": 1
+    },
+    "pr_wait_s": 0.216,
+    "pr_done_s": 0.273,
+    "backlog_jobs_still_open_when_pr_leased": 62,
+    "reference_s": 15.95,
+    "distributed_s": 36.6,
+    "checks": {
+     "findings_identical_to_single_process": true,
+     "every_job_committed_exactly_once": true,
+     "no_dead_letters": true,
+     "zombie_stale_write_rejected": true,
+     "expired_leases_recovered": true,
+     "resubmit_was_idempotent": true,
+     "pr_job_jumped_backlog": true
+    },
+    "passed": true
+   },
+   {
+    "backend": "postgres",
+    "corpus_files": 1645,
+    "unique_contents": 1547,
+    "jobs": 63,
+    "findings": 58,
+    "workers": 4,
+    "workers_killed": 50,
+    "replacements_started": 50,
+    "zombie_paused_s": 3.75,
+    "lease_s": 1.5,
+    "events": {
+     "lease_expired": 48,
+     "lease": 111,
+     "done": 63,
+     "stale_write_rejected": 1
+    },
+    "pr_wait_s": 0.235,
+    "pr_done_s": 0.288,
+    "backlog_jobs_still_open_when_pr_leased": 62,
+    "reference_s": 16.43,
+    "distributed_s": 37.23,
+    "checks": {
+     "findings_identical_to_single_process": true,
+     "every_job_committed_exactly_once": true,
+     "no_dead_letters": true,
+     "zombie_stale_write_rejected": true,
+     "expired_leases_recovered": true,
+     "resubmit_was_idempotent": true,
+     "pr_job_jumped_backlog": true
+    },
+    "passed": true
+   },
+   {
+    "backend": "postgres",
+    "corpus_files": 1645,
+    "unique_contents": 1547,
+    "jobs": 63,
+    "findings": 58,
+    "workers": 4,
+    "workers_killed": 57,
+    "replacements_started": 57,
+    "zombie_paused_s": 3.75,
+    "lease_s": 1.5,
+    "events": {
+     "lease_expired": 51,
+     "lease": 114,
+     "done": 63,
+     "stale_write_rejected": 1
+    },
+    "pr_wait_s": 0.295,
+    "pr_done_s": 0.347,
+    "backlog_jobs_still_open_when_pr_leased": 62,
+    "reference_s": 17.13,
+    "distributed_s": 41.85,
+    "checks": {
+     "findings_identical_to_single_process": true,
+     "every_job_committed_exactly_once": true,
+     "no_dead_letters": true,
+     "zombie_stale_write_rejected": true,
+     "expired_leases_recovered": true,
+     "resubmit_was_idempotent": true,
+     "pr_job_jumped_backlog": true
+    },
+    "passed": true
+   }
+  ],
+  "totals": {
+   "workers_killed": 156,
+   "jobs": 189,
+   "stale_writes_rejected": 3,
+   "leases_recovered": 143,
+   "dead_letters": 0,
+   "all_passed": true
+  }
+ }
+}

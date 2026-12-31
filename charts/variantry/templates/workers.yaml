@@ -22,10 +22,14 @@ spec:
         - name: pool
           image: {{ include "variantry.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          args: ["variantry.dist", "pool", "--db", "/data/queue.db", "--pack", "/app/results/pack.json",
-                 "--processes", "{{ .Values.workers.processes }}"]
+          args: ["variantry.dist", "pool", "--db", {{ if .Values.workers.postgres.existingSecret }}"env"{{ else }}"/data/queue.db"{{ end }},
+                 "--pack", "/app/results/pack.json", "--processes", "{{ .Values.workers.processes }}"]
           env:
             - { name: VARIANTRY_LEASE_S, value: {{ .Values.workers.leaseSeconds | quote }} }
+            {{- if .Values.workers.postgres.existingSecret }}
+            - name: VARIANTRY_DB
+              valueFrom: { secretKeyRef: { name: {{ .Values.workers.postgres.existingSecret }}, key: {{ .Values.workers.postgres.key }} } }
+            {{- end }}
           resources: {{- toYaml .Values.workers.resources | nindent 12 }}
           securityContext: {{- include "variantry.containerSecurity" . | nindent 12 }}
           volumeMounts:

@@ -596,7 +596,7 @@ body.deep .deep-s{padding-top:40px}
  <div><b>✗</b> Variantry scaled to zero: enforced namespaces admit nothing</div><div><b>↻</b> Worker killed inside the pod: restarted, scan completes</div><div><b>◎</b> Image SBOM + vulnerability gate: 0 fixable critical or high</div>
 </div>
 <h3 class="ph reveal">5 · Threat model that can't go stale</h3>
-<p class="pd reveal">A STRIDE threat model of Variantry itself: prompt injection, tampered rule packs, swapped dependencies, cache replay, zombie workers, poison jobs and 15 more. Each of the 21 threats names its control and the test that proves it, and a test fails the build if any cited test is renamed or deleted. Two are marked residual, with the reason (the signing identity depends on Sigstore; the API needs an auth proxy in production).</p>
+<p class="pd reveal">A STRIDE threat model of Variantry itself: prompt injection, tampered rule packs, swapped dependencies, cache replay, zombie workers, poison jobs and 15 more. Each of the 21 threats names its control and the test that proves it, and a test fails the build if any cited test is renamed or deleted. One is marked residual, with the reason (the signing identity depends on Sigstore). The other former gap, an unauthenticated findings API, is now closed: mTLS or OIDC tokens, team-scoped roles, and the server refuses to listen on a pod IP without a policy.</p>
 <p class="pd reveal"><a class="vio" href="https://github.com/S18-01/variantry/blob/main/docs/THREAT_MODEL.md">Threat model</a> · <a class="vio" href="https://github.com/S18-01/variantry/blob/main/docs/RUNBOOK.md">Runbook</a> · <a class="vio" href="https://github.com/S18-01/variantry/blob/main/docs/STATIC_VS_DYNAMIC.md">Static vs dynamic</a></p>
 </div></section>
 

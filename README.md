@@ -210,7 +210,7 @@ negative** it caught (a column named `owner` fooled the heuristic). Trade-offs, 
 
 **Threat model** ([docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)). STRIDE over Variantry's own
 pipeline: 21 threats, each with its control and the test that proves it; a test fails if a cited
-test disappears. Two are marked residual, with the reason.
+test disappears. One is marked residual, with the reason (keyless signing depends on Sigstore); the API-exposure threat that used to be residual is now closed by mTLS/OIDC with role-based access.
 
 **Runs on Kubernetes** (`Dockerfile`, `charts/variantry`). Non-root, read-only root filesystem,
 dropped capabilities; HPA, PDB, NetworkPolicies, probes, topology spread. Variantry also runs as a
