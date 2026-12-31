@@ -225,7 +225,7 @@ Runbook: [docs/RUNBOOK.md](docs/RUNBOOK.md).
 
 ```bash
 pip install cryptography pytest          # Go 1.22+ and JDK 17+ for Go/Java
-python -m pytest -q                      # 84 tests
+python -m pytest -q                      # 147 tests
 tools/regenerate.sh dev.key dev.pub      # rebuild every result and the site
 
 python -m variantry derive bench/cases/java-xxe.json            # fix → gated detectors
