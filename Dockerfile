@@ -7,7 +7,7 @@ ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /src
 COPY pyproject.toml ./
 COPY variantry ./variantry
-RUN python -m pip install --prefix=/install "cryptography>=44" . \
+RUN python -m pip install --prefix=/install "cryptography>=44" "psycopg[binary]>=3.2" . \
  && python -m compileall -q /install
 
 FROM python:3.12-slim-bookworm

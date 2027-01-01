@@ -1,0 +1,38 @@
+{
+  "about": "Taint across function boundaries. Written before the inter-procedural analysis; each case says whether the sink is reachable by outside data.",
+  "rules": {
+    "cmd": {"id": "IP-CMD", "call": "os.system", "args": {"0": {"tainted": true}}},
+    "sql": {"id": "IP-SQL", "call": ".execute", "args": {"0": {"tainted": true}}},
+    "hash": {"id": "IP-MD5", "call": "hashlib.md5", "args": {"0": {"tainted": true}}}
+  },
+  "cases": [
+    {"id": "I01", "rule": "cmd", "vulnerable": false, "why": "private helper only ever called with literals",
+     "code": "import os\n\ndef _run(c):\n    os.system(c)\n\ndef main():\n    _run('ls -l')\n    _run('df -h')\n\nmain()\n"},
+    {"id": "I02", "rule": "cmd", "vulnerable": true, "why": "helper called with request data",
+     "code": "import os\nfrom flask import request\n\ndef _run(c):\n    os.system(c)\n\ndef view():\n    _run(request.args['cmd'])\n"},
+    {"id": "I03", "rule": "cmd", "vulnerable": true, "why": "a function returns outside data; its result reaches the sink",
+     "code": "import os\nfrom flask import request\n\ndef _target():\n    return request.args['host']\n\ndef _ping():\n    os.system('ping -c1 ' + _target())\n\n_ping()\n"},
+    {"id": "I04", "rule": "cmd", "vulnerable": true, "why": "two-level chain from input() to the sink",
+     "code": "import os\n\ndef _inner(x):\n    os.system(x)\n\ndef _outer(y):\n    _inner(y)\n\n_outer(input())\n"},
+    {"id": "I05", "rule": "cmd", "vulnerable": true, "why": "public library function nobody here calls: callers are unknown, stay conservative",
+     "code": "import os\n\ndef run(c):\n    os.system(c)\n"},
+    {"id": "I06", "rule": "cmd", "vulnerable": true, "why": "function passed as a callback: callers are unknown",
+     "code": "import os\n\ndef _handle(c):\n    os.system(c)\n\nhandlers = {'x': _handle}\n_handle('ls')\n"},
+    {"id": "I07", "rule": "cmd", "vulnerable": true, "why": "route handler: decorated functions are entry points",
+     "code": "import os\nfrom flask import Flask\napp = Flask(__name__)\n\n@app.route('/r/<c>')\ndef _r(c):\n    os.system(c)\n"},
+    {"id": "I08", "rule": "cmd", "vulnerable": true, "why": "called with a literal and with outside data: any tainted call site counts",
+     "code": "import os, sys\n\ndef _run(c):\n    os.system(c)\n\n_run('ls')\n_run(sys.argv[1])\n"},
+    {"id": "I09", "rule": "sql", "vulnerable": false, "why": "private method called through self only with a constant",
+     "code": "class Repo:\n    def __init__(self, db):\n        self.db = db\n\n    def _q(self, sql):\n        return self.db.execute(sql)\n\n    def count(self):\n        return self._q('SELECT count(*) FROM t')\n"},
+    {"id": "I10", "rule": "sql", "vulnerable": true, "why": "private method called through self with a parameter of a public method",
+     "code": "class Repo:\n    def __init__(self, db):\n        self.db = db\n\n    def _q(self, sql):\n        return self.db.execute(sql)\n\n    def find(self, name):\n        return self._q('SELECT * FROM t WHERE n=' + name)\n"},
+    {"id": "I11", "rule": "hash", "vulnerable": false, "why": "helper hashes a module constant only",
+     "code": "import hashlib\nSALT = b'v1'\n\ndef _h(b):\n    return hashlib.md5(b).hexdigest()\n\nVERSION_TAG = _h(SALT)\n"},
+    {"id": "I12", "rule": "hash", "vulnerable": true, "why": "keyword argument carries the password into the helper",
+     "code": "import hashlib\n\ndef _h(data):\n    return hashlib.md5(data).hexdigest()\n\ndef login(pw):\n    return _h(data=pw)\n"},
+    {"id": "I13", "rule": "cmd", "vulnerable": true, "why": "return value of a helper that passes its parameter through",
+     "code": "import os\n\ndef _id(v):\n    return v\n\ndef go(user):\n    os.system(_id(user))\n"},
+    {"id": "I14", "rule": "cmd", "vulnerable": false, "why": "pass-through helper only given a literal",
+     "code": "import os\n\ndef _id(v):\n    return v\n\ndef _go():\n    os.system(_id('uptime'))\n\n_go()\n"}
+  ]
+}

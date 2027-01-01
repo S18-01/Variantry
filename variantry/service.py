@@ -363,7 +363,7 @@ class Store:
         return {"question": q, "routed_to": pick, "answer": text, "evidence": data}
 
 
-def make_handler(store: Store, client=None):
+def make_handler(store: Store, client=None, authz=None):
     routes = [
         (r"^/v1/services/?$", lambda m: store.list()),
         (r"^/v1/services/([\w.-]+)/?$", lambda m: store.summary(m[1]) if m[1] in store.services else None),
@@ -403,13 +403,31 @@ def make_handler(store: Store, client=None):
             self.end_headers()
             self.wfile.write(data)
 
+        def _authorized(self, method):
+            if authz is None:
+                return True
+            from .auth import AuthError
+            try:
+                peer = self.connection.getpeercert() if hasattr(self.connection, "getpeercert") else None
+                authz.check(method, self.path, self.headers, peer)
+                return True
+            except AuthError as e:
+                n = int(self.headers.get("Content-Length", "0") or 0) if method == "POST" else 0
+                if 0 < n <= 1_000_000:
+                    self.rfile.read(n)  # keep the connection usable
+                self._route = "auth"
+                self._send(e.status, {"error": "unauthorized" if e.status == 401 else "forbidden", "reason": e.reason})
+                return False
+
         def do_GET(self):
+            if not self._authorized("GET"):
+                return
             if self.path == "/healthz":
                 self._route = "healthz"
                 return self._send(200, {"ok": True, "services": len(store.services)})
             if self.path == "/metrics":
                 self._route = "metrics"
-                return self._send(200, store.metrics() + metrics.render(), "text/plain; version=0.0.4")
+                return self._send(200, store.metrics() + metrics.render() + (authz.metrics() if authz else ""), "text/plain; version=0.0.4")
             for (rx, fn), name in zip(routes, names):
                 m = re.match(rx, self.path.split("?")[0])
                 if m:
@@ -419,6 +437,8 @@ def make_handler(store: Store, client=None):
             self._send(404, {"error": "no such endpoint"})
 
         def do_POST(self):
+            if not self._authorized("POST"):
+                return
             n = int(self.headers.get("Content-Length", "0") or 0)
             path = self.path.split("?", 1)[0]   # the kube-apiserver calls /v1/k8s/admit?timeout=2s
             if path == "/v1/admit":
@@ -464,15 +484,26 @@ def make_handler(store: Store, client=None):
     return H
 
 
+LOOPBACK = ("127.0.0.1", "::1", "localhost")
+
+
 def serve(store: Store, port: int, client=None, background=False, host: str = "127.0.0.1",
-          tls_cert: str | None = None, tls_key: str | None = None):
-    srv = ThreadingHTTPServer((host, port), make_handler(store, client))
+          tls_cert: str | None = None, tls_key: str | None = None, authz=None, insecure_no_auth: bool = False):
+    if authz is None and host not in LOOPBACK and not insecure_no_auth:
+        raise SystemExit("refusing to serve findings on a non-loopback address without --auth "
+                         "(pass --insecure-no-auth only behind an authenticating proxy)")
+    if authz is not None and authz.client_ca and not tls_cert:
+        raise SystemExit("mTLS needs --tls-cert/--tls-key")
+    srv = ThreadingHTTPServer((host, port), make_handler(store, client, authz=authz))
     srv.daemon_threads = True
     if tls_cert:
         import ssl
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ctx.load_cert_chain(tls_cert, tls_key)
+        if authz is not None and authz.client_ca:
+            ctx.load_verify_locations(authz.client_ca)
+            ctx.verify_mode = ssl.CERT_OPTIONAL  # a cert, if sent, must chain to the client CA; bearer tokens also work
         srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
     if background:
         threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -489,6 +520,8 @@ def main(argv=None):
     ap.add_argument("--port", type=int, default=8088)
     ap.add_argument("--host", default="127.0.0.1", help="bind address (0.0.0.0 inside a container)")
     ap.add_argument("--tls-cert"); ap.add_argument("--tls-key")
+    ap.add_argument("--auth", help="auth policy JSON (mTLS client CA, OIDC issuer/JWKS, roles)")
+    ap.add_argument("--insecure-no-auth", action="store_true", help="serve without auth on a non-loopback address")
     ap.add_argument("--model", action="store_true")
     ap.add_argument("--ask", help="answer one question and exit")
     a = ap.parse_args(argv)
@@ -501,7 +534,13 @@ def main(argv=None):
         r = st.answer(a.ask, client)
         print(json.dumps({"routed_to": r["routed_to"], "answer": r["answer"]}, indent=2))
         return 0
-    serve(st, a.port, client, host=a.host, tls_cert=a.tls_cert, tls_key=a.tls_key)
+    authz = None
+    if a.auth:
+        import os
+        from .auth import Authorizer
+        authz = Authorizer(json.load(open(a.auth)), os.path.dirname(os.path.abspath(a.auth)))
+    serve(st, a.port, client, host=a.host, tls_cert=a.tls_cert, tls_key=a.tls_key, authz=authz,
+          insecure_no_auth=a.insecure_no_auth)
 
 
 if __name__ == "__main__":

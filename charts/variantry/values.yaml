@@ -21,11 +21,21 @@ api:
 workers:
   enabled: true
   processes: 2          # worker processes per pod (supervised; crashed ones are restarted)
-  storage: 1Gi          # queue database (SQLite, WAL). For multi-node workers, use the Postgres backend.
+  storage: 1Gi          # queue database (SQLite, WAL) when no Postgres is configured
+  postgres:
+    existingSecret: ""  # Secret with a postgresql:// URL: workers on many nodes share one queue (FOR UPDATE SKIP LOCKED)
+    key: url
   leaseSeconds: 4
   resources:
     requests: { cpu: 200m, memory: 256Mi }
     limits: { cpu: "2", memory: 1Gi }
+
+auth:
+  enabled: true         # the findings API refuses to start on a pod IP without it (threat T21)
+  existingSecret: ""    # Secret holding policy.json (+ the jwks.json / client CA it names); see variantry/auth.py
+  # values below are only used when no policy is supplied for the webhook port
+webhookAuth:
+  anonymous: [admit]    # the kube-apiserver calls the webhook without credentials; every other route on that port is refused
 
 webhook:
   enabled: false        # Kubernetes validating admission webhook (needs TLS)

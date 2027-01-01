@@ -51,6 +51,64 @@ def klass(c) -> str:
     return "api-misuse" if set(c.get("cwes") or [c["cwe"]]) & API_MISUSE else "logic"
 
 
+def _temporal(rows, train, test, by_case, cut, lift_rules: bool):
+    """Deploy general rules learned before the cut (noise-filtered on other projects' fixed files)
+    and count later advisories, in other projects, whose vulnerable file they catch."""
+    from .generalize import lift
+    proj = lambda cid: by_case[cid]["reference"].split("/commit/")[0]
+    kept, dropped, lifted = {}, 0, 0
+    for lang in ("python", "go", "java"):
+        posts = [x for x in rows if x["lang"] == lang and x["published"] < cut]
+        cap = max(2, int(0.01 * len(posts)))
+        kept[lang] = []
+        cand = [(r, rule) for r in train if r["lang"] == lang for rule in r["rules"] if rule["_tier"] == "general"]
+        if lift_rules:
+            extra = [(r, nr) for r, rule in cand for nr in lift(rule, lang)]
+            lifted += len(extra)
+            cand += extra
+        hits = Counter()
+        for x in posts:  # file outer, rules inner: each file is parsed once
+            src = by_case[x["id"]]["post"]
+            for i, (r, rule) in enumerate(cand):
+                if proj(x["id"]) != proj(r["id"]) and match(rule, src, lang, "post"):
+                    hits[i] += 1
+        for i, rr in enumerate(cand):
+            if hits[i] > cap:
+                dropped += 1
+            else:
+                kept[lang].append(rr)
+    t_caught, t_fixed_fire, caught_rows = set(), set(), []
+    for lang in ("python", "go", "java"):
+        for tr in (x for x in test if x["lang"] == lang):
+            c = by_case[tr["id"]]
+            for src, rule in kept[lang]:
+                if proj(src["id"]) == proj(tr["id"]):
+                    continue  # other projects only
+                on_pre, on_post = bool(match(rule, c["pre"], lang, "pre")), bool(match(rule, c["post"], lang, "post"))
+                if on_pre and not on_post:
+                    if tr["ghsa"] not in t_caught:
+                        caught_rows.append({"caught": tr["ghsa"], "cwe": tr["cwe"], "lang": lang, "file": tr["file"],
+                                            "reference": c["reference"], "rule": rule["id"], "learned_from": src["ghsa"],
+                                            "learned_cwe": src["cwe"], "lifted": bool(rule.get("lifted_from"))})
+                    t_caught.add(tr["ghsa"])
+                elif on_post:
+                    t_fixed_fire.add(tr["ghsa"])
+    test_advs = {r["ghsa"] for r in test}
+    test_api = {r["ghsa"] for r in test if r["class"] == "api-misuse"}
+    t = {"split_date": cut, "train_advisories": len({r["ghsa"] for r in rows if r["published"] < cut}),
+         "train_rules": sum(len(r["rules"]) for r in train),
+         "train_general_rules": sum(1 for r in train for x in r["rules"] if x["_tier"] == "general"),
+         "lifted_candidates": lifted,
+         "dropped_by_learned_noise_filter": dropped, "deployed_rules": sum(len(v) for v in kept.values()),
+         "test_advisories": len(test_advs),
+         "test_api_misuse": len(test_api), "caught": len(t_caught),
+         "caught_api_misuse": len(t_caught & test_api),
+         "recall_api_misuse": round(len(t_caught & test_api) / max(1, len(test_api)), 4),
+         "recall_all": round(len(t_caught) / max(1, len(test_advs)), 4),
+         "fires_on_fixed_code": len(t_fixed_fire - t_caught)}
+    return kept, t, caught_rows
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", default=str(ROOT / "bench" / "real"))
@@ -59,6 +117,7 @@ def main(argv=None):
     ap.add_argument("--lang", choices=["python", "go", "java"], help="one language per process (memory); merge with --merge")
     ap.add_argument("--merge", nargs="*", help="combine per-language result files into one")
     ap.add_argument("--model", action="store_true")
+    ap.add_argument("--published-after", help="only advisories published on or after this date (blind to a model's training data)")
     ap.add_argument("--out")
     a = ap.parse_args(argv)
     if a.merge:
@@ -69,6 +128,8 @@ def main(argv=None):
         c = json.loads(Path(f).read_text())
         if c.get("lang") in langs:
             cases.append(c)
+    if a.published_after:
+        cases = [c for c in cases if c.get("published", "") >= a.published_after]
     cases = cases[: a.limit]
     if not cases:
         print("no cases; run tools/mine_fixes_git.py")
@@ -134,72 +195,30 @@ def main(argv=None):
                               "by_class": {k: agg([r for r in rows if r["lang"] == lang and r["class"] == k]) for k in ("api-misuse", "logic")}}
     for k in ("api-misuse", "logic"):
         m["by_class"][k] = agg([r for r in rows if r["class"] == k])
-    # temporal held-out
+    # temporal held-out: scored twice on the same derivations, without and with class lifting
     advs = sorted({(r["published"], r["ghsa"]) for r in rows})
     cut = advs[int(len(advs) * a.split)][0] if advs else ""
     train = [r for r in rows if r["published"] < cut and r["rules"]]
     test = [r for r in rows if r["published"] >= cut]
-    proj = lambda cid: by_case[cid]["reference"].split("/commit/")[0]
-    kept, dropped = {}, 0
-    for lang in ("python", "go", "java"):
-        posts = [x for x in rows if x["lang"] == lang and x["published"] < cut]
-        cap = max(2, int(0.01 * len(posts)))
-        kept[lang] = []
-        cand = [(r, rule) for r in train if r["lang"] == lang for rule in r["rules"] if rule["_tier"] == "general"]
-        hits = Counter()
-        for x in posts:  # file outer, rules inner: each file is parsed once
-            src = by_case[x["id"]]["post"]
-            for i, (r, rule) in enumerate(cand):
-                if proj(x["id"]) != proj(r["id"]) and match(rule, src, lang, "post"):
-                    hits[i] += 1
-        for i, rr in enumerate(cand):
-            if hits[i] > cap:
-                dropped += 1
-            else:
-                kept[lang].append(rr)
-    t_caught, t_fixed_fire, caught_rows = set(), set(), []
-    for lang in ("python", "go", "java"):
-        rules = kept[lang]
-        for tr in (x for x in test if x["lang"] == lang):
-            c = by_case[tr["id"]]
-            for src, rule in rules:
-                if by_case[src["id"]]["reference"].split("/commit/")[0] == c["reference"].split("/commit/")[0]:
-                    continue  # other projects only
-                on_pre, on_post = bool(match(rule, c["pre"], lang, "pre")), bool(match(rule, c["post"], lang, "post"))
-                if on_pre and not on_post:
-                    if tr["ghsa"] not in t_caught:
-                        caught_rows.append({"caught": tr["ghsa"], "cwe": tr["cwe"], "lang": lang, "file": tr["file"],
-                                            "reference": c["reference"], "rule": rule["id"], "learned_from": src["ghsa"],
-                                            "learned_cwe": src["cwe"]})
-                    t_caught.add(tr["ghsa"])
-                elif on_post:
-                    t_fixed_fire.add(tr["ghsa"])
-    test_advs = {r["ghsa"] for r in test}
-    test_api = {r["ghsa"] for r in test if r["class"] == "api-misuse"}
-    m["temporal"] = {"split_date": cut, "train_advisories": len({r["ghsa"] for r in rows if r["published"] < cut}),
-                     "train_rules": sum(len(r["rules"]) for r in train),
-                     "train_general_rules": sum(1 for r in train for x in r["rules"] if x["_tier"] == "general"),
-                     "dropped_by_learned_noise_filter": dropped, "deployed_rules": sum(len(v) for v in kept.values()),
-                     "test_advisories": len(test_advs),
-                     "test_api_misuse": len(test_api), "caught": len(t_caught),
-                     "caught_api_misuse": len(t_caught & test_api),
-                     "recall_api_misuse": round(len(t_caught & test_api) / max(1, len(test_api)), 4),
-                     "recall_all": round(len(t_caught) / max(1, len(test_advs)), 4),
-                     "fires_on_fixed_code": len(t_fixed_fire - t_caught)}
+    kept, m["temporal"], caught_rows = _temporal(rows, train, test, by_case, cut, lift_rules=False)
+    kept_lift, m["temporal_lifted"], caught_lift = _temporal(rows, train, test, by_case, cut, lift_rules=True)
+    m["temporal_lifted"]["new_catches"] = sorted({x["caught"] for x in caught_lift} - {x["caught"] for x in caught_rows})
     # real-world noise: deployed rules on the fixed files of test-period advisories in other projects
-    fixed_hits = Counter()
-    nfixed = Counter()
     test_ids = {r["id"] for r in test}
-    for lang in ("python", "go", "java"):
-        rules = kept[lang]
-        posts = [x for x in cases if x["lang"] == lang and x["id"] in test_ids]
-        nfixed[lang] = len(posts)
-        for c in posts:
-            proj = c["reference"].split("/commit/")[0]
-            if any(match(rule, c["post"], lang, "post") for src, rule in rules if by_case[src["id"]]["reference"].split("/commit/")[0] != proj):
-                fixed_hits[lang] += 1
-    m["real_world_noise"] = {lang: {"fixed_files": nfixed[lang], "files_with_a_hit": fixed_hits[lang],
-                                    "per_1k_files": round(1000 * fixed_hits[lang] / max(1, nfixed[lang]), 1)} for lang in nfixed}
+
+    def noise(kept_rules):
+        fixed_hits, nfixed = Counter(), Counter()
+        for lang in ("python", "go", "java"):
+            posts = [x for x in cases if x["lang"] == lang and x["id"] in test_ids]
+            nfixed[lang] = len(posts)
+            for c in posts:
+                proj = c["reference"].split("/commit/")[0]
+                if any(match(rule, c["post"], lang, "post") for src, rule in kept_rules[lang] if by_case[src["id"]]["reference"].split("/commit/")[0] != proj):
+                    fixed_hits[lang] += 1
+        return {lang: {"fixed_files": nfixed[lang], "files_with_a_hit": fixed_hits[lang],
+                       "per_1k_files": round(1000 * fixed_hits[lang] / max(1, nfixed[lang]), 1)} for lang in nfixed}
+    m["real_world_noise"] = noise(kept)
+    m["real_world_noise_lifted"] = noise(kept_lift)
     mined = Path(a.dir, "_mined.json")
     m["sample"] = json.loads(mined.read_text()) if mined.exists() else None
     m["timing_s"] = {"parse": round(t_parse, 1), "derive": round(t_derive, 1)}
@@ -210,8 +229,9 @@ def main(argv=None):
     print(json.dumps(m, indent=2))
     if a.out:
         Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-        slim = [{k: v for k, v in r.items() if k != "reasons"} | {"rules": [{"id": x["id"], "tier": x["_tier"], "call": x["call"]} for x in r["rules"]]} for r in rows]
-        Path(a.out).write_text(json.dumps({"metrics": m, "caught": caught_rows, "rows": slim, "errors": errors}, indent=2) + "\n")
+        slim = [{k: v for k, v in r.items() if k != "reasons"} | {"rules": [{"id": x["id"], "tier": x["_tier"], "call": x["call"]} for x in r["rules"]],
+                                                                  "rules_full": [{k: v for k, v in x.items()} for x in r["rules"]]} for r in rows]
+        Path(a.out).write_text(json.dumps({"metrics": m, "caught": caught_rows, "caught_lifted": caught_lift, "rows": slim, "errors": errors}, indent=2) + "\n")
     return 0
 
 
@@ -219,6 +239,7 @@ def merge(paths, out):
     parts = [json.loads(Path(p).read_text()) for p in paths]
     rows = [r for p in parts for r in p["rows"]]
     caught = [c for p in parts for c in p["caught"]]
+    caught_lifted = [c for p in parts for c in p.get("caught_lifted", [])]
     calls = {x["id"]: x["call"] for r in rows for x in r["rules"]}
     for c in caught:
         c["call"] = calls.get(c["rule"])
@@ -242,6 +263,14 @@ def merge(paths, out):
                                            "deployed_rules", "test_advisories", "test_api_misuse", "caught", "caught_api_misuse", "fires_on_fixed_code")}}
     m["temporal"]["recall_api_misuse"] = round(m["temporal"]["caught_api_misuse"] / max(1, m["temporal"]["test_api_misuse"]), 4)
     m["temporal"]["recall_all"] = round(m["temporal"]["caught"] / max(1, m["temporal"]["test_advisories"]), 4)
+    TL = [x["temporal_lifted"] for x in ms if "temporal_lifted" in x]
+    if TL:
+        sl = lambda k: sum(t.get(k, 0) for t in TL)
+        m["temporal_lifted"] = {k: sl(k) for k in ("lifted_candidates", "dropped_by_learned_noise_filter", "deployed_rules",
+                                                    "test_advisories", "test_api_misuse", "caught", "caught_api_misuse", "fires_on_fixed_code")}
+        m["temporal_lifted"]["recall_api_misuse"] = round(m["temporal_lifted"]["caught_api_misuse"] / max(1, m["temporal_lifted"]["test_api_misuse"]), 4)
+        m["temporal_lifted"]["new_catches"] = sorted({g for t in TL for g in t.get("new_catches", [])})
+        m["real_world_noise_lifted"] = {k: v for x in ms for k, v in x.get("real_world_noise_lifted", {}).items() if v["fixed_files"]}
     m["real_world_noise"] = {k: v for x in ms for k, v in x["real_world_noise"].items() if v["fixed_files"]}
     m["sample"] = ms[0].get("sample")
     m["timing_s"] = {k: round(sum(x["timing_s"][k] for x in ms), 1) for k in ("parse", "derive")}
@@ -251,7 +280,7 @@ def merge(paths, out):
     m["model"] = ms[0].get("model")
     print(json.dumps(m, indent=2))
     if out:
-        Path(out).write_text(json.dumps({"metrics": m, "caught": caught, "rows": rows}, indent=2) + "\n")
+        Path(out).write_text(json.dumps({"metrics": m, "caught": caught, "caught_lifted": caught_lifted, "rows": rows}, indent=2) + "\n")
     return 0
 
 

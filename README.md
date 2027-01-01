@@ -17,6 +17,8 @@
 
 **Measured with real models** (Ollama in GitHub Actions, `results/ai-results.json`): qwen2.5-coder 1.5B and 3B and llama3.2 3B all matched the same-run baseline's recall (+0) while the gate rejected 94 bad rules; 0 of 6 prompt injections changed a rule; the triage validator rejected 7 of 10 model verdicts and wrong closures went from 2 to 0. Small local models are safe here, not yet useful; the harness exists to measure a stronger one.
 
+**A 7B model, same harness** (CI run 53046123051). qwen2.5-coder 7B on the curated benchmark: recall equal to the same-run baseline (65.2% vs 65.2% with CI's corpus), false-positive rate equal (10.6%), 3 model rules kept, **0 catches the baseline missed**, 28 rules rejected by the gate, 0 prompt injections followed, about 51 s per call on a CPU runner. On 40 real Python advisories published after the model's release (so it cannot have memorised the fixes): 27 advisories with a gated rule for both, 6 with a general rule for both. A 7B model does not beat the deterministic synthesizer either; the gate keeps it harmless. The next step is a frontier-class model through `scripts/ai_eval.sh`, which needs an API key set as a CI secret.
+
 Run every agent with a real model: `./scripts/ai_eval.sh` (Ollama on a laptop, or any OpenAI-compatible endpoint via `VARIANTRY_LLM_URL`/`VARIANTRY_LLM_KEY`). It writes model and baseline results side by side and zips them. CI runs the same with Ollama (`eval`, `triage-agent`, `real-fixes` jobs).
 
 **Why the mapper needs a model, from this fleet:** for GHSA-6757-jp84-gxfx (PyYAML FullLoader), lifting the fix commit's 14 changed functions through PyYAML's call graph yields `yaml.load`, `load_all`, `safe_load`, `safe_load_all`, and plugin-host reaches `yaml.safe_load`. But `safe_load` only shares helper code with the fix. The deterministic step therefore records a candidate path, never an exposure; deciding which entry points really expose the bug is the model's job, under the guardrail above.
@@ -95,6 +97,8 @@ Curated cases show the mechanism works; this shows how far it goes on real code.
 Sample: 1,200 advisories drawn uniformly (seed 7) from the 11,062 reviewed GitHub advisories that link a fix commit; 943 had a usable source change. 33 cases crashed or exceeded the 60 s per-case limit and count as failures. Python logic fixes also get deterministic **missing-guard rules** (the sink without the check the fix added): 19 → 22 Python logic advisories with a general rule; generalizing guards across projects is the model's job (`scripts/ai_eval.sh`).
 
 **Temporal held-out** (70% of each language's advisories by publish date for training, the rest for testing, other projects only): 193 rules deployed after the learned noise filter dropped 18. They caught **2 of 40** later API-misuse advisories (5.0%), for example an XXE rule learned from one project catching GHSA-7g64-f2hm-vjxp in Apicurio Registry. In 24 later advisories a rule still fired on the fixed code. Rules from one project's fix rarely predict a different project's next bug; their value is variant analysis in the codebase that was fixed (72.5% held-out recall on curated variants) and regression guards. Cross-project recall with the model proposer is measured by `scripts/ai_eval.sh` and the `real-fixes` CI job.
+
+**Lifting rules to their vulnerability class** (`variantry/generalize.py`) adds siblings of each learned rule: `subprocess.run(shell=True)` also covers `check_output` and `Popen`, Go's `Command` maps to `CommandContext` with the argument index shifted, and `MD5` extends to `MD4`/`SHA-1`. Scored on the same derivations in the latest CI run (re-mined sample of 929 advisories; 1 of 43 later API-misuse advisories caught without lifting): 99 lifted rules, 93 survived the noise filter, **0 new catches**, and no extra noise (fires on fixed code 16 → 16; noise per 1,000 fixed files unchanged). The later advisories' bugs are mostly in project-specific APIs, not in sibling library calls, so this is kept as a measured experiment, not as a claimed gain.
 
 Most real advisories are logic bugs (missing path checks, resource limits, authorization), which no call-level rule expresses; they are counted, not hidden. On real fixes the gate alone was too permissive: a refactor removes ordinary calls and a rule on them separates vulnerable from fixed. So every rule is tiered (`variantry/relevance.py`): a **general** rule must target a known sink or a security-relevant parameter and survive a noise filter learned on training-period fixed code; everything else is a **project-local** regression guard, never run fleet-wide.
 
@@ -201,6 +205,29 @@ at once by the failure policy instead of queueing behind a slow backend (7,865 o
 in the test). 99% of requests answered within 205 ms of a 200 ms deadline;
 the worst case was 215 ms.
 
+**Two queue backends, one chaos test.** `--db q.db` (SQLite, one host) or `--db postgresql://...`
+(many hosts: workers pick jobs with `FOR UPDATE SKIP LOCKED`, completion locks the job row so the
+fence check and its write are atomic, and a worker frozen inside a transaction is ended by the
+server's `idle_in_transaction_session_timeout`). The queue tests and the chaos test run on both in CI.
+Locally on Postgres 16, 3 seeds: 70 workers killed on an idle machine and 156 with the CPU overloaded,
+findings identical every time, every job committed exactly once, every zombie write rejected
+(`results/dist-chaos-postgres.json`). Under that overload, one SQLite run dead-lettered 8 jobs
+because its short leases kept expiring; Postgres passed all three.
+
+**Inter-procedural taint** (`variantry/detector.py`). A private helper's parameters carry taint
+only if some call site passes outside data, and a local function that returns `request`, `environ`
+or `input()` data is itself a source. On a cross-function benchmark written before the analysis
+(`bench/interproc/`): **10/14 → 14/14** (3 false alarms on helpers only called with constants and
+1 missed flow through a return value, all fixed). On 6,000 real third-party Python files, taint-rule
+hits went from 1,061 to 1,024, with **0 added**; sampled removals were helpers only ever called with
+internal values. It runs only when a taint rule meets a candidate call, so scan speed is unchanged.
+
+**Authenticated assurance API** (`variantry/auth.py`, threat T21). mTLS client certificates or
+OIDC bearer tokens (RS256/ES256 only; issuer, audience and expiry enforced), roles with per-team
+service scoping (a team reads its own findings, security reads all), and the server refuses to
+listen on a non-loopback address without an auth policy. The kind e2e test checks it in a real
+cluster: no credentials → 401, own team → 200, another team → 403, security → 200, expired token → 401.
+
 **Dynamic confirmation** (`variantry/dynamic.py`). Starts the app in a sandbox (temp copy,
 127.0.0.1, scrubbed env, GET only), seeds two users and replays every authenticated route with an
 object id as the wrong user. On the sample apps it produced one of each outcome: a true positive, a
@@ -210,7 +237,7 @@ negative** it caught (a column named `owner` fooled the heuristic). Trade-offs, 
 
 **Threat model** ([docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)). STRIDE over Variantry's own
 pipeline: 21 threats, each with its control and the test that proves it; a test fails if a cited
-test disappears. Two are marked residual, with the reason.
+test disappears. One is marked residual, with the reason (keyless signing depends on Sigstore); the API-exposure threat that used to be residual is now closed by mTLS/OIDC with role-based access.
 
 **Runs on Kubernetes** (`Dockerfile`, `charts/variantry`). Non-root, read-only root filesystem,
 dropped capabilities; HPA, PDB, NetworkPolicies, probes, topology spread. Variantry also runs as a
@@ -225,7 +252,7 @@ Runbook: [docs/RUNBOOK.md](docs/RUNBOOK.md).
 
 ```bash
 pip install cryptography pytest          # Go 1.22+ and JDK 17+ for Go/Java
-python -m pytest -q                      # 147 tests
+python -m pytest -q                      # 170 tests with VARIANTRY_TEST_PG set (queue tests also run on Postgres), 162 without
 tools/regenerate.sh dev.key dev.pub      # rebuild every result and the site
 
 python -m variantry derive bench/cases/java-xxe.json            # fix → gated detectors
@@ -281,7 +308,7 @@ python -m variantry admit att.json --pub dev.pub --subject-dir examples/fleet/ch
 
 ## Limits, stated plainly
 
-- **Taint** is intra-procedural and flow-insensitive. **Reachability** is static in all three languages. Go and Java entry points come from `main`, router and handler registration, and framework annotations; libraries fall back to their public API. Reflection makes the answer "unknown", never "safe".
+- **Taint** is inter-procedural within a module (private functions take taint only from their call sites; local functions that return outside data are sources) and flow-insensitive; it does not follow calls across modules. **Reachability** is static in all three languages. Go and Java entry points come from `main`, router and handler registration, and framework annotations; libraries fall back to their public API. Reflection makes the answer "unknown", never "safe".
 - **Fix-forward** only replays edits the original fix contains. Anything else is left to a model or a person, and must pass the same verification.
 - **CodeQL mapping:** keyword conditions on Go calls have no CodeQL equivalent, and the generated query says so rather than approximating.
 - **Noise budget:** a fixed number per rule, chosen once and reported. It was not tuned per case. On real data a second filter is learned from training-period fixed code only. Missing-guard rules need a full parse of every file that calls the sink, so they are checked on a fixed 1-in-20 corpus sample with the budget scaled to match.
@@ -289,6 +316,7 @@ python -m variantry admit att.json --pub dev.pub --subject-dir examples/fleet/ch
 - **Python build tracing** sees what the build or smoke run loads. A package imported lazily inside a function is not loaded and is reported as "presence not ruled out", never as absent; only "never imported in the source and never loaded" counts as `component_not_present`.
 - **Java builds here** can't reach Maven Central, so ledger-java's traced build only completes in CI (`build-provenance` job).
 - **Real advisories** mostly lack vulnerable-symbol data, so their reachability is not proven either way.
+- **The SLO gate runs on shared CI runners.** The slowest 0.1% of requests can cross 50 ms on a noisy runner: one run measured 99.876% against the 99.9% target with an unchanged server (p99 8 ms), while the run before passed at 99.99% and a local side-by-side showed no regression. A dedicated runner would make the gate stricter and less noisy.
 
 ## Write-ups
 

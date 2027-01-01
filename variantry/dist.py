@@ -28,10 +28,16 @@ Design (what each piece protects against):
   * Backpressure. `stats` exposes depth per lane and the oldest queued age, the
     signals an autoscaler (HPA / KEDA) uses to add workers.
 
-The queue is SQLite in WAL mode with BEGIN IMMEDIATE transactions: correct for
-many worker processes on one host, and the same lease/fence protocol maps to
-Postgres (SELECT ... FOR UPDATE SKIP LOCKED) for many hosts. The protocol, not
-the storage engine, is what the chaos test verifies.
+Two storage backends run the same protocol:
+
+  * SQLite in WAL mode with BEGIN IMMEDIATE (one writer at a time): many worker
+    processes on one host. `--db q.db`
+  * Postgres for many hosts: `--db postgresql://user@host/db`. Workers pick jobs
+    with SELECT ... FOR UPDATE SKIP LOCKED, so they never wait on each other's
+    row locks; completion and failure lock the job row (FOR UPDATE) so a fence
+    check and its write are atomic against a concurrent lease expiry.
+
+The chaos test (tools/chaos_scan.py) runs against both.
 """
 from __future__ import annotations
 
@@ -69,11 +75,72 @@ CREATE TABLE IF NOT EXISTS events(t REAL, kind TEXT, job_id TEXT, worker TEXT, d
 """
 
 
-def connect(db: str) -> sqlite3.Connection:
+PG_SCHEMA = """
+CREATE TABLE IF NOT EXISTS jobs(
+  id TEXT PRIMARY KEY, priority INTEGER NOT NULL, payload TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'queued',
+  attempts INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0, expiries INTEGER NOT NULL DEFAULT 0,
+  fence INTEGER NOT NULL DEFAULT 0,
+  owner TEXT, lease_until DOUBLE PRECISION, not_before DOUBLE PRECISION NOT NULL DEFAULT 0,
+  last_error TEXT, created DOUBLE PRECISION NOT NULL, finished DOUBLE PRECISION);
+CREATE INDEX IF NOT EXISTS jobs_ready ON jobs(state, priority, created);
+CREATE TABLE IF NOT EXISTS results(job_id TEXT PRIMARY KEY, fence INTEGER NOT NULL,
+  worker TEXT NOT NULL, data TEXT NOT NULL, committed DOUBLE PRECISION NOT NULL);
+CREATE TABLE IF NOT EXISTS events(t DOUBLE PRECISION, kind TEXT, job_id TEXT, worker TEXT, detail TEXT);
+"""
+
+
+_PG_READY: set = set()
+
+
+class _PgConn:
+    """Just enough of the sqlite3 connection API for this module, over psycopg 3."""
+    dialect = "postgres"
+
+    def __init__(self, url: str):
+        import psycopg
+        self.errors = psycopg.errors
+        self.c = psycopg.connect(url, autocommit=True)
+        # a worker frozen inside a transaction (SIGSTOP, GC pause, partition) would hold row locks
+        # forever; the server ends such sessions so the job's lease can expire and be re-taken
+        self.c.execute(f"SET idle_in_transaction_session_timeout = {int(max(1.0, LEASE_S) * 1000)}")
+        if url not in _PG_READY:
+            with self.c.transaction():
+                self.c.execute("SELECT pg_advisory_xact_lock(4242)")  # one schema migration at a time
+                for stmt in PG_SCHEMA.split(";"):
+                    if stmt.strip():
+                        self.c.execute(stmt)
+            _PG_READY.add(url)
+
+    def execute(self, sql: str, params=()):
+        if sql.startswith("BEGIN"):
+            sql = "BEGIN"
+        sql = sql.replace("INSERT OR IGNORE INTO jobs", "INSERT INTO jobs")
+        if sql.startswith("INSERT INTO jobs(") and "ON CONFLICT" not in sql:
+            sql += " ON CONFLICT (id) DO NOTHING"
+        return self.c.execute(sql.replace("?", "%s"), params)
+
+    def close(self):
+        self.c.close()
+
+
+def connect(db: str):
+    if db == "env":  # keep credentials out of the process list: read the URL from VARIANTRY_DB
+        db = os.environ["VARIANTRY_DB"]
+    if db.startswith(("postgres://", "postgresql://")):
+        return _PgConn(db)
     c = sqlite3.connect(db, timeout=30, isolation_level=None)
     c.execute("PRAGMA busy_timeout=30000")
     c.executescript(SCHEMA)
     return c
+
+
+def _is_pg(c) -> bool:
+    return getattr(c, "dialect", "") == "postgres"
+
+
+def _unique_violation(c, e) -> bool:
+    return isinstance(e, sqlite3.IntegrityError) or (_is_pg(c) and isinstance(e, c.errors.UniqueViolation))
 
 
 def _event(c, kind, job=None, worker=None, detail=""):
@@ -105,9 +172,37 @@ def submit_files(c, files: list[str], pack_digest: str, priority: int = 1) -> di
     return {"files": len(files), "unique_contents": len(items), "jobs_new": new, "jobs_already_queued": dup}
 
 
+def _lease_pg(c, worker: str, now: float):
+    c.execute("BEGIN")
+    try:
+        # requeue (or park) jobs whose lease ran out; the row locks make concurrent sweeps safe
+        for jid, owner, st in c.execute(
+                "WITH lost AS (SELECT id, owner FROM jobs WHERE state='leased' AND lease_until<? FOR UPDATE SKIP LOCKED) "
+                "UPDATE jobs j SET state=CASE WHEN j.expiries+1>=? THEN 'dead' ELSE 'queued' END, expiries=j.expiries+1, owner=NULL, "
+                "last_error=CASE WHEN j.expiries+1>=? THEN 'worker lost ' || (j.expiries+1) || ' times (crash loop)' ELSE j.last_error END "
+                "FROM lost WHERE j.id=lost.id RETURNING j.id, lost.owner, j.state", (now, MAX_EXPIRIES, MAX_EXPIRIES)).fetchall():
+            _event(c, "dead" if st == "dead" else "lease_expired", jid, owner, "crash loop" if st == "dead" else "worker lost; job requeued")
+        row = c.execute("SELECT id FROM jobs WHERE state='queued' AND not_before<=? ORDER BY priority, created, id "
+                        "LIMIT 1 FOR UPDATE SKIP LOCKED", (now,)).fetchone()
+        if not row:
+            c.execute("COMMIT")
+            return None
+        fence, payload, attempts = c.execute(
+            "UPDATE jobs SET state='leased', owner=?, lease_until=?, fence=fence+1, attempts=attempts+1 WHERE id=? "
+            "RETURNING fence, payload, attempts", (worker, now + LEASE_S, row[0])).fetchone()
+        _event(c, "lease", row[0], worker, f"fence={fence} attempt={attempts}")
+        c.execute("COMMIT")
+        return {"id": row[0], "fence": fence, "payload": json.loads(payload), "attempts": attempts}
+    except Exception:
+        c.execute("ROLLBACK")
+        raise
+
+
 def lease(c, worker: str, now: float | None = None):
     """Atomically take the next ready job: queued, or leased with an expired lease."""
     now = time.time() if now is None else now
+    if _is_pg(c):
+        return _lease_pg(c, worker, now)
     c.execute("BEGIN IMMEDIATE")
     try:
         # a lease that ran out means the worker died or stalled: count it, and park jobs
@@ -149,8 +244,8 @@ def complete(c, jid: str, worker: str, fence: int, data) -> bool:
     now = time.time()
     c.execute("BEGIN IMMEDIATE")
     try:
-        ok = c.execute("SELECT 1 FROM jobs WHERE id=? AND owner=? AND fence=? AND state='leased' AND lease_until>=?",
-                       (jid, worker, fence, now)).fetchone()
+        ok = c.execute("SELECT 1 FROM jobs WHERE id=? AND owner=? AND fence=? AND state='leased' AND lease_until>=?"
+                       + (" FOR UPDATE" if _is_pg(c) else ""), (jid, worker, fence, now)).fetchone()
         if not ok:
             _event(c, "stale_write_rejected", jid, worker, f"fence={fence}")
             c.execute("COMMIT")
@@ -160,18 +255,18 @@ def complete(c, jid: str, worker: str, fence: int, data) -> bool:
         _event(c, "done", jid, worker, f"fence={fence}")
         c.execute("COMMIT")
         return True
-    except sqlite3.IntegrityError:  # result already committed by an earlier lease
+    except Exception as e:
         c.execute("ROLLBACK")
-        return False
-    except Exception:
-        c.execute("ROLLBACK")
+        if _unique_violation(c, e):  # result already committed by an earlier lease
+            return False
         raise
 
 
 def fail(c, jid: str, worker: str, fence: int, error: str) -> str:
     """Give the job back with exponential backoff; dead-letter it after MAX_ATTEMPTS."""
     c.execute("BEGIN IMMEDIATE")
-    row = c.execute("SELECT failures FROM jobs WHERE id=? AND owner=? AND fence=? AND state='leased'", (jid, worker, fence)).fetchone()
+    row = c.execute("SELECT failures FROM jobs WHERE id=? AND owner=? AND fence=? AND state='leased'"
+                    + (" FOR UPDATE" if _is_pg(c) else ""), (jid, worker, fence)).fetchone()
     if not row:
         c.execute("COMMIT")
         return "stale"
@@ -209,7 +304,7 @@ def metrics(c, target_s: float = 60.0) -> str:
            "# TYPE variantry_scan_queue_depth gauge", "# TYPE variantry_scan_oldest_queued_seconds gauge"]
     now = time.time()
     for p, lane in LANES.items():
-        done, within = c.execute("SELECT COUNT(*), COALESCE(SUM(finished-created<=?),0) FROM jobs WHERE state='done' AND priority=?",
+        done, within = c.execute("SELECT COUNT(*), COALESCE(SUM(CASE WHEN finished-created<=? THEN 1 ELSE 0 END),0) FROM jobs WHERE state='done' AND priority=?",
                                  (target_s, p)).fetchone()
         depth = c.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('queued','leased') AND priority=?", (p,)).fetchone()[0]
         oldest = c.execute("SELECT MIN(created) FROM jobs WHERE state='queued' AND priority=?", (p,)).fetchone()[0]
@@ -263,11 +358,11 @@ def run_worker(db: str, pack: dict, worker: str, idle_exit: float = 3.0, max_job
         try:
             data = _scan_job(job["payload"], rules)
         except Exception as e:  # noqa: BLE001 - any scan failure is retried, then dead-lettered
-            stop.set(); t.join()
+            stop.set(); t.join(); hb_conn.close()
             fail(c, job["id"], worker, job["fence"], f"{type(e).__name__}: {e}")
             failed += 1
             continue
-        stop.set(); t.join()
+        stop.set(); t.join(); hb_conn.close()
         if complete(c, job["id"], worker, job["fence"], data):
             done += 1
         else:
